@@ -17,6 +17,7 @@
 
 #include "gui/views/session_view.h"
 #include "definitions_cxx.hpp"
+#include "dj_mode.h"
 #include "dsp/compressor/rms_feedback.h"
 #include "extern.h"
 #include "gui/colour/colour.h"
@@ -2113,6 +2114,7 @@ void SessionView::renderViewDisplay() {
 void SessionView::displayTempoBPM(deluge::hid::display::oled_canvas::Canvas& canvas, StringBuf& tempoBPM,
                                   bool clearArea) {
 	int32_t yPos = OLED_MAIN_TOPMOST_PIXEL + 3;
+	bool djModeEnabled = deluge::dj_mode::isEnabled();
 
 	int32_t metronomeIconSpacingX = 7 + 3;
 
@@ -2125,7 +2127,15 @@ void SessionView::displayTempoBPM(deluge::hid::display::oled_canvas::Canvas& can
 
 	int32_t stringLength = tempoBPM.size();
 	int32_t metronomeIconStartX = OLED_MAIN_WIDTH_PIXELS - (kTextSpacingX * stringLength) - metronomeIconSpacingX;
-	canvas.drawGraphicMultiLine(deluge::hid::display::OLED::metronomeIcon, metronomeIconStartX, yPos, 7);
+	if (djModeEnabled) {
+		canvas.drawCircle(metronomeIconStartX + 2, yPos + 4, 2);
+		canvas.drawPixel(metronomeIconStartX + 2, yPos + 4);
+		canvas.drawLine(metronomeIconStartX + 4, yPos + 2, metronomeIconStartX + 6, yPos);
+	}
+	else {
+		canvas.drawGraphicMultiLine(deluge::hid::display::OLED::metronomeIcon, metronomeIconStartX, yPos, 7);
+	}
+	lastDisplayedDJMode = djModeEnabled;
 }
 
 void SessionView::displayCurrentRootNoteAndScaleName(deluge::hid::display::oled_canvas::Canvas& canvas,
@@ -2403,8 +2413,13 @@ void SessionView::displayPotentialTempoChange(UI* ui) {
 	if (getCurrentUI() == ui && !deluge::hid::display::OLED::isPermanentPopupPresent()) {
 		float tempo = playbackHandler.calculateBPMForDisplay();
 		float diff = std::abs(tempo - lastDisplayedTempo);
+		bool djModeEnabled = deluge::dj_mode::isEnabled();
+		bool djDecimalRangeChanged = djModeEnabled && ((tempo < 1000) != (lastDisplayedTempo < 1000));
+		bool djTenthsChanged = djModeEnabled && tempo < 1000 && lastDisplayedTempo < 1000
+		                       && static_cast<int32_t>(tempo * 10 + 0.5f)
+		                              != static_cast<int32_t>(lastDisplayedTempo * 10 + 0.5f);
 		// always catch manual adjustments, limit rate of others
-		if (diff > 0.5) {
+		if (diff > 0.5 || djModeEnabled != lastDisplayedDJMode || djDecimalRangeChanged || djTenthsChanged) {
 			DEF_STACK_STRING_BUF(tempoBPM, 10);
 			playbackHandler.getTempoStringForOLED(tempo, tempoBPM);
 			displayTempoBPM(deluge::hid::display::OLED::main, tempoBPM, true);

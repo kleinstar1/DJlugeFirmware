@@ -51,6 +51,9 @@ enum class TimerName {
 	SELECTED_NOTE_PULSE,
 	/// Idle countdown before the screensaver appears, then its frame clock while it shows
 	SCREENSAVER,
+	STARTUP_SPLASH,
+	DJ_MODE_BUTTON_BUFFER,
+	DJ_MODE_OVERLAY,
 	/// Total number of timers
 	NUM_TIMERS
 };

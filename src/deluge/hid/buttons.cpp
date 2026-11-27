@@ -17,6 +17,7 @@
 
 #include "hid/buttons.h"
 #include "definitions_cxx.hpp"
+#include "dj_mode.h"
 #include "gui/ui/audio_recorder.h"
 #include "gui/ui/load/load_song_ui.h"
 #include "gui/ui/ui.h"
@@ -30,6 +31,7 @@
 #include "playback/playback_handler.h"
 #include "processing/engines/audio_engine.h"
 #include "storage/flash_storage.h"
+#include <array>
 #include <map>
 #include <string>
 
@@ -72,13 +74,228 @@ bool considerCrossScreenReleaseForCrossScreenMode;
 
 bool buttonStates[NUM_BUTTON_COLS + 1][NUM_BUTTON_ROWS]; // The extra col is for "fake" buttons
 
-ActionResult buttonAction(deluge::hid::Button b, bool on, bool inCardRoutine) {
-	using namespace deluge::hid::button;
+namespace {
+using deluge::hid::Button;
+using deluge::hid::button::AFFECT_ENTIRE;
+using deluge::hid::button::SHIFT;
+using deluge::hid::button::TEMPO_ENC;
 
-	// Must happen up here before it's actioned, because if its action accesses SD card, we might multiple-enter this
-	// function, and don't want to then be setting this after that later action, erasing what it set
-	auto xy = deluge::hid::button::toXY(b);
+constexpr std::array<Button, 3> kDJModeChordButtons{SHIFT, AFFECT_ENTIRE, TEMPO_ENC};
+constexpr size_t kMaxBufferedChordEvents = 12;
+constexpr uint32_t kChordRecognitionWindowMilliseconds = 1000;
+constexpr uint32_t kChordRecognitionWindowSamples = kChordRecognitionWindowMilliseconds * 44;
+
+struct BufferedButtonEvent {
+	Button button;
+	bool on;
+};
+
+std::array<BufferedButtonEvent, kMaxBufferedChordEvents> bufferedChordEvents{};
+std::array<bool, kDJModeChordButtons.size()> chordInitialStates{};
+std::array<uint32_t, kDJModeChordButtons.size()> chordPressTimes{};
+std::array<bool, kDJModeChordButtons.size()> chordPressTimesValid{};
+size_t numBufferedChordEvents = 0;
+uint32_t chordStartTime = 0;
+bool chordCandidateActive = false;
+bool chordLatched = false;
+bool chordBlockedUntilRelease = false;
+bool replayingChordEvents = false;
+
+bool isDJModeChordButton(Button button) {
+	for (Button chordButton : kDJModeChordButtons) {
+		if (button == chordButton) {
+			return true;
+		}
+	}
+	return false;
+}
+
+std::array<bool, kDJModeChordButtons.size()> getChordButtonStates() {
+	std::array<bool, kDJModeChordButtons.size()> states{};
+	for (size_t i = 0; i < kDJModeChordButtons.size(); i++) {
+		states[i] = isButtonPressed(kDJModeChordButtons[i]);
+	}
+	return states;
+}
+
+void setChordButtonStates(const std::array<bool, kDJModeChordButtons.size()>& states) {
+	for (size_t i = 0; i < kDJModeChordButtons.size(); i++) {
+		auto xy = deluge::hid::button::toXY(kDJModeChordButtons[i]);
+		buttonStates[xy.x][xy.y] = states[i];
+	}
+}
+
+bool allChordButtonsReleased() {
+	const auto states = getChordButtonStates();
+	for (bool state : states) {
+		if (state) {
+			return false;
+		}
+	}
+	chordPressTimesValid.fill(false);
+	return true;
+}
+
+bool isChordCompleteWithinWindow() {
+	const uint32_t now = AudioEngine::audioSampleTimer;
+	for (size_t i = 0; i < chordPressTimes.size(); i++) {
+		if (!chordPressTimesValid[i] || now - chordPressTimes[i] > kChordRecognitionWindowSamples) {
+			return false;
+		}
+	}
+	for (bool state : getChordButtonStates()) {
+		if (!state) {
+			return false;
+		}
+	}
+	return true;
+}
+
+ActionResult dispatchButtonAction(Button b, bool on, bool inCardRoutine);
+
+void finishChordCandidate(bool blockUntilRelease) {
+	chordCandidateActive = false;
+	numBufferedChordEvents = 0;
+	uiTimerManager.unsetTimer(TimerName::DJ_MODE_BUTTON_BUFFER);
+	chordBlockedUntilRelease = blockUntilRelease && !allChordButtonsReleased();
+}
+
+void consumeCompletedChord() {
+	finishChordCandidate(false);
+	chordLatched = true;
+	deluge::dj_mode::toggle();
+}
+} // namespace
+
+ActionResult buttonAction(deluge::hid::Button b, bool on, bool inCardRoutine) {
+	const auto xy = deluge::hid::button::toXY(b);
+	const bool wasPressed = buttonStates[xy.x][xy.y];
+	const bool isChordButton = isDJModeChordButton(b);
+
+	if (!replayingChordEvents && inCardRoutine && (isChordButton || chordCandidateActive)) {
+		return ActionResult::REMIND_ME_OUTSIDE_CARD_ROUTINE;
+	}
+
+	if (replayingChordEvents) {
+		buttonStates[xy.x][xy.y] = on;
+		return dispatchButtonAction(b, on, inCardRoutine);
+	}
+
+	if (chordLatched) {
+		buttonStates[xy.x][xy.y] = on;
+		if (isChordButton) {
+			if (allChordButtonsReleased()) {
+				chordLatched = false;
+				chordBlockedUntilRelease = false;
+				chordPressTimesValid.fill(false);
+			}
+			return ActionResult::DEALT_WITH;
+		}
+		return dispatchButtonAction(b, on, inCardRoutine);
+	}
+
+	if (chordBlockedUntilRelease) {
+		buttonStates[xy.x][xy.y] = on;
+		if (allChordButtonsReleased()) {
+			chordBlockedUntilRelease = false;
+			chordPressTimesValid.fill(false);
+		}
+		return dispatchButtonAction(b, on, inCardRoutine);
+	}
+
+	if (chordCandidateActive
+	    && (!isChordButton || AudioEngine::audioSampleTimer - chordStartTime >= kChordRecognitionWindowSamples)) {
+		flushPendingChordEvents();
+		if (chordBlockedUntilRelease) {
+			buttonStates[xy.x][xy.y] = on;
+			if (allChordButtonsReleased()) {
+				chordBlockedUntilRelease = false;
+				chordPressTimesValid.fill(false);
+			}
+			return dispatchButtonAction(b, on, inCardRoutine);
+		}
+	}
+
+	if (isChordButton && !chordCandidateActive && on && !wasPressed) {
+		chordInitialStates = getChordButtonStates();
+		buttonStates[xy.x][xy.y] = on;
+		for (size_t i = 0; i < kDJModeChordButtons.size(); i++) {
+			if (b == kDJModeChordButtons[i]) {
+				chordPressTimes[i] = AudioEngine::audioSampleTimer;
+				chordPressTimesValid[i] = true;
+				break;
+			}
+		}
+		chordStartTime = AudioEngine::audioSampleTimer;
+		chordCandidateActive = true;
+		numBufferedChordEvents = 0;
+		bufferedChordEvents[numBufferedChordEvents++] = {b, on};
+		uiTimerManager.setTimer(TimerName::DJ_MODE_BUTTON_BUFFER, kChordRecognitionWindowMilliseconds);
+		if (isChordCompleteWithinWindow()) {
+			consumeCompletedChord();
+		}
+		return ActionResult::DEALT_WITH;
+	}
+
+	if (chordCandidateActive && isChordButton) {
+		buttonStates[xy.x][xy.y] = on;
+		if (on && !wasPressed) {
+			for (size_t i = 0; i < kDJModeChordButtons.size(); i++) {
+				if (b == kDJModeChordButtons[i]) {
+					chordPressTimes[i] = AudioEngine::audioSampleTimer;
+					chordPressTimesValid[i] = true;
+					break;
+				}
+			}
+		}
+
+		if (numBufferedChordEvents == kMaxBufferedChordEvents) {
+			flushPendingChordEvents();
+			if (chordBlockedUntilRelease) {
+				buttonStates[xy.x][xy.y] = on;
+				if (allChordButtonsReleased()) {
+					chordBlockedUntilRelease = false;
+				}
+				return dispatchButtonAction(b, on, inCardRoutine);
+			}
+			return dispatchButtonAction(b, on, inCardRoutine);
+		}
+
+		bufferedChordEvents[numBufferedChordEvents++] = {b, on};
+		if (isChordCompleteWithinWindow()) {
+			consumeCompletedChord();
+		}
+		return ActionResult::DEALT_WITH;
+	}
+
 	buttonStates[xy.x][xy.y] = on;
+	return dispatchButtonAction(b, on, inCardRoutine);
+}
+
+void flushPendingChordEvents(bool inCardRoutine) {
+	if (!chordCandidateActive || inCardRoutine) {
+		return;
+	}
+
+	const auto actualStates = getChordButtonStates();
+	const size_t numEvents = numBufferedChordEvents;
+	finishChordCandidate(true);
+	setChordButtonStates(chordInitialStates);
+	replayingChordEvents = true;
+	for (size_t i = 0; i < numEvents; i++) {
+		const auto& event = bufferedChordEvents[i];
+		auto xy = deluge::hid::button::toXY(event.button);
+		buttonStates[xy.x][xy.y] = event.on;
+		dispatchButtonAction(event.button, event.on, false);
+	}
+	replayingChordEvents = false;
+	setChordButtonStates(actualStates);
+}
+
+namespace {
+ActionResult dispatchButtonAction(deluge::hid::Button b, bool on, bool inCardRoutine) {
+	using namespace deluge::hid::button;
+	auto xy = deluge::hid::button::toXY(b);
 
 // This is a debug feature that allows us to output SYSEX debug logging button presses
 // See contributing.md for more information
@@ -241,6 +458,7 @@ dealtWith:
 
 	return ActionResult::DEALT_WITH;
 }
+} // namespace
 
 void commandToggleShift(bool on) {
 	if (on) {
@@ -327,6 +545,7 @@ void noPressesHappening(bool inCardRoutine) {
 				buttonAction(deluge::hid::button::fromXY(x, y), false, inCardRoutine);
 			}
 		}
+		flushPendingChordEvents(inCardRoutine);
 	}
 }
 void ignoreCurrentShiftForSticky() {

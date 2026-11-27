@@ -17,6 +17,7 @@
 
 #include "playback/playback_handler.h"
 #include "definitions_cxx.hpp"
+#include "dj_mode.h"
 #include "gui/l10n/l10n.h"
 #include "gui/menu_item/sync_level.h"
 #include "gui/ui/audio_recorder.h"
@@ -2267,6 +2268,17 @@ void PlaybackHandler::commandEditTempoCoarse(int8_t offset) {
 }
 
 void PlaybackHandler::commandEditTempoFine(int8_t offset) {
+	if (deluge::dj_mode::isEnabled()) {
+		int32_t tempoBPMInTenths = calculateBPMForDisplay() * 10 + 0.5f;
+		tempoBPMInTenths += offset;
+		if (tempoBPMInTenths > 0) {
+			float tempoBPM = tempoBPMInTenths / 10.0f;
+			currentSong->setBPM(tempoBPM, true);
+			displayTempoBPM(tempoBPM);
+		}
+		return;
+	}
+
 	int32_t tempoBPM = calculateBPMForDisplay() + 0.5f;
 	tempoBPM += offset;
 	if (tempoBPM > 0) {
@@ -2516,8 +2528,13 @@ void PlaybackHandler::getTempoStringForOLED(float tempoBPM, StringBuf& buffer) {
 		buffer.append("FAST");
 	}
 	else {
-		int32_t numDecimalPlaces = (tempoBPM >= 1000 || isExternalClockActive()) ? 0 : 2;
-		buffer.appendFloat(tempoBPM, 0, numDecimalPlaces);
+		if (deluge::dj_mode::isEnabled() && tempoBPM < 1000) {
+			buffer.appendFloat(tempoBPM, 1, 1);
+		}
+		else {
+			int32_t numDecimalPlaces = (tempoBPM >= 1000 || isExternalClockActive()) ? 0 : 2;
+			buffer.appendFloat(tempoBPM, 0, numDecimalPlaces);
+		}
 	}
 }
 
@@ -2549,8 +2566,24 @@ void PlaybackHandler::displayTempoBPM(float tempoBPM) {
 
 		int32_t divisor = 1;
 		int32_t dotMask = (1 << 7);
+		bool djModeOneDecimal = deluge::dj_mode::isEnabled() && tempoBPM < 999.95;
+		int32_t minChars = 4;
 
-		if (tempoBPM >= 999.95) {}
+		if (djModeOneDecimal && tempoBPM >= 99.95) {
+			divisor = 10;
+			dotMask |= (1 << 1);
+		}
+		else if (djModeOneDecimal && tempoBPM >= 9.95) {
+			divisor = 10;
+			dotMask |= (1 << 2);
+			minChars = 3;
+		}
+		else if (djModeOneDecimal) {
+			divisor = 10;
+			dotMask |= (1 << 3);
+			minChars = 2;
+		}
+		else if (tempoBPM >= 999.95) {}
 		else if (tempoBPM >= 99.995) {
 			divisor = 10;
 			dotMask |= (1 << 1);
@@ -2591,12 +2624,12 @@ void PlaybackHandler::displayTempoBPM(float tempoBPM) {
 		int32_t roundedTempoBPM = roundedSmallerAgain + 0.5;
 
 		// If perfect and integer...
-		if (isPerfect && roundedBigger == roundedTempoBPM * divisor) {
+		if (!djModeOneDecimal && isPerfect && roundedBigger == roundedTempoBPM * divisor) {
 			text.appendInt(roundedTempoBPM);
 			display->popupTextTemporary(text.c_str(), PopupType::TEMPO);
 		}
 		else {
-			text.appendInt(roundedBigger, 4);
+			text.appendInt(roundedBigger, minChars);
 			// This is what popupTextTemporary() does, except for passing in the dotMask
 			display->displayPopup(text.c_str(), 3, false, dotMask, 1, PopupType::TEMPO);
 		}

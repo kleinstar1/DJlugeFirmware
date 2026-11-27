@@ -282,6 +282,7 @@ bool readButtonsAndPads() {
 
 			ActionResult result;
 			if (Pad::isPad(util::to_underlying(value))) {
+				Buttons::flushPendingChordEvents(sdRoutineLock);
 				auto p = Pad(util::to_underlying(value));
 				/* while this function takes an int32_t for velocity, 255 indicates to the downstream audition pad
 				 * function that it should use the default velocity for the instrument
@@ -908,6 +909,10 @@ extern "C" int32_t deluge_main(void) {
 #endif
 
 	inputRoutine();
+
+	if (hid::display::have_oled_screen) {
+		hid::display::OLED::drawStartupScreenBranding();
+	}
 
 	uiTimerManager.setTimer(TimerName::GRAPHICS_ROUTINE, 50);
 

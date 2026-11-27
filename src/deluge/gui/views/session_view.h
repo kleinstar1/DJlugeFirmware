@@ -149,6 +149,7 @@ public:
 	void displayPotentialTempoChange(UI* ui);
 	void displayTempoBPM(deluge::hid::display::oled_canvas::Canvas& canvas, StringBuf& tempoBPM, bool clearArea);
 	float lastDisplayedTempo = 0;
+	bool lastDisplayedDJMode = false;
 
 	// display root note and scale name
 	void displayCurrentRootNoteAndScaleName(deluge::hid::display::oled_canvas::Canvas& canvas,

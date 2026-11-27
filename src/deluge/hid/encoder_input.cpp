@@ -95,6 +95,7 @@ bool interpretEncoders(bool skipActioning) {
 
 		auto& fe = *funcPtrs[e];
 		if (fe.pending()) {
+			Buttons::flushPendingChordEvents(skipActioning);
 			anything = true;
 
 			int32_t detentDelta = fe.take();
@@ -173,6 +174,7 @@ checkResult:
 
 			// If encoder turned...
 			if (offset != 0) {
+				Buttons::flushPendingChordEvents(skipActioning);
 				anything = true;
 
 				// Do it, only if

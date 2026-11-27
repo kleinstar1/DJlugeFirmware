@@ -48,6 +48,11 @@ public:
 		}
 	}
 
+	static void drawStartupScreenBranding();
+	static void dismissStartupScreenBranding();
+	static void showDJModeOverlay(bool isEnabled);
+	static void dismissDJModeOverlay();
+
 	/// Clear the canvas currently being used as the main image.
 	///
 	/// This also stops any active scrolling and blinking animations.
@@ -103,6 +108,8 @@ public:
 	static oled_canvas::Canvas main;
 	static oled_canvas::Canvas popup;
 	static oled_canvas::Canvas console;
+	static oled_canvas::Canvas startupSplash;
+	static oled_canvas::Canvas djModeOverlay;
 
 	// pointer to one of the three above (the one currently displayed)
 	static uint8_t (*oledCurrentImage)[OLED_MAIN_WIDTH_PIXELS];

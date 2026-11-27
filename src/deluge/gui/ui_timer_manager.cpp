@@ -17,6 +17,8 @@
 
 #include "gui/ui_timer_manager.h"
 #include "definitions_cxx.hpp"
+#include "dj_mode.h"
+#include "hid/buttons.h"
 #include "gui/ui/keyboard/keyboard_screen.h"
 #include "gui/ui/sound_editor.h"
 #include "gui/views/automation_view.h"
@@ -247,6 +249,18 @@ void UITimerManager::routine() {
 					if (display->haveOLED()) {
 						deluge::hid::display::Screensaver::timerEvent();
 					}
+					break;
+
+				case TimerName::STARTUP_SPLASH:
+					deluge::hid::display::OLED::dismissStartupScreenBranding();
+					break;
+
+				case TimerName::DJ_MODE_BUTTON_BUFFER:
+					Buttons::flushPendingChordEvents();
+					break;
+
+				case TimerName::DJ_MODE_OVERLAY:
+					deluge::hid::display::OLED::dismissDJModeOverlay();
 					break;
 
 				case TimerName::SYSEX_DISPLAY:

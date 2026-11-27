@@ -57,6 +57,8 @@ uint8_t (*OLED::oledCurrentImage)[OLED_MAIN_WIDTH_PIXELS];
 oled_canvas::Canvas OLED::main;
 oled_canvas::Canvas OLED::popup;
 oled_canvas::Canvas OLED::console;
+oled_canvas::Canvas OLED::startupSplash;
+oled_canvas::Canvas OLED::djModeOverlay;
 
 bool OLED::needsSending;
 uint32_t OLED::mainImageGeneration;
@@ -72,6 +74,68 @@ uint16_t renderStartTime;
 #endif
 
 bool drawnPermanentPopup = false;
+
+namespace {
+constexpr int32_t kStartupBrandingDurationMs = 1500;
+constexpr int32_t kDJModeOverlayDurationMs = 1000;
+bool startupScreenBrandingActive = false;
+bool startupScreenBrandingTimerStarted = false;
+bool djModeOverlayActive = false;
+
+void drawRecordSymbol(oled_canvas::Canvas& canvas, int32_t centerX, int32_t centerY) {
+	canvas.drawCircle(centerX, centerY, 14);
+	canvas.drawCircle(centerX, centerY, 11);
+	canvas.drawCircle(centerX, centerY, 7);
+	canvas.drawCircle(centerX, centerY, 2, true);
+
+	canvas.drawCircle(centerX + 19, centerY - 16, 2, true);
+	canvas.drawLine(centerX + 18, centerY - 15, centerX + 13, centerY - 10);
+	canvas.drawLine(centerX + 13, centerY - 10, centerX + 7, centerY - 4);
+	canvas.drawLine(centerX + 7, centerY - 4, centerX + 4, centerY);
+	canvas.drawLine(centerX + 4, centerY, centerX + 2, centerY + 2);
+}
+}
+
+void OLED::drawStartupScreenBranding() {
+	startupSplash.clear();
+
+	constexpr int32_t recordCenterX = 19;
+	constexpr int32_t recordCenterY = 25;
+	drawRecordSymbol(startupSplash, recordCenterX, recordCenterY);
+
+	startupSplash.drawString("Roland's", 46, 18, kTextSpacingX, kTextSpacingY);
+	startupSplash.drawString("DJLuge", 46, 27, kTextSpacingX, kTextSpacingY);
+	startupScreenBrandingActive = true;
+	startupScreenBrandingTimerStarted = false;
+	markChanged();
+}
+
+void OLED::showDJModeOverlay(bool isEnabled) {
+	djModeOverlay.clear();
+	drawRecordSymbol(djModeOverlay, 27, 32);
+	djModeOverlay.drawString("DJ MODE", 58, 18, kTextSpacingX, kTextSpacingY);
+	djModeOverlay.drawString(isEnabled ? "ON" : "OFF", 58, 28, kTextSpacingX, kTextSpacingY);
+	djModeOverlayActive = true;
+	markChanged();
+	uiTimerManager.setTimer(TimerName::DJ_MODE_OVERLAY, kDJModeOverlayDurationMs);
+}
+
+void OLED::dismissDJModeOverlay() {
+	if (djModeOverlayActive) {
+		djModeOverlayActive = false;
+		uiTimerManager.unsetTimer(TimerName::DJ_MODE_OVERLAY);
+		markChanged();
+	}
+}
+
+void OLED::dismissStartupScreenBranding() {
+	if (startupScreenBrandingActive) {
+		startupScreenBrandingActive = false;
+		startupScreenBrandingTimerStarted = false;
+		uiTimerManager.unsetTimer(TimerName::STARTUP_SPLASH);
+		markChanged();
+	}
+}
 
 void OLED::clearMainImage() {
 #if ENABLE_TEXT_OUTPUT
@@ -393,7 +457,13 @@ void OLED::sendMainImage() {
 
 	oledCurrentImage = &main.hackGetImageStore()[0];
 
-	if (Screensaver::isActive()) {
+	if (djModeOverlayActive) {
+		oledCurrentImage = &djModeOverlay.hackGetImageStore()[0];
+	}
+	else if (startupScreenBrandingActive) {
+		oledCurrentImage = &startupSplash.hackGetImageStore()[0];
+	}
+	else if (Screensaver::isActive()) {
 		// Point at the screensaver canvas before the dirty guard below, not after. This
 		// global is also read independently by the sysex display mirror
 		// (HIDSysex::sendOLEDData / sendOLEDDataDelta), which runs on its own schedule --
@@ -441,6 +511,10 @@ void OLED::sendMainImage() {
 		enqueueOLEDFrame(lastSentImage[0]);
 	}
 	HIDSysex::sendDisplayIfChanged();
+	if (startupScreenBrandingActive && !startupScreenBrandingTimerStarted) {
+		startupScreenBrandingTimerStarted = true;
+		uiTimerManager.setTimer(TimerName::STARTUP_SPLASH, kStartupBrandingDurationMs);
+	}
 	needsSending = false;
 }
 
