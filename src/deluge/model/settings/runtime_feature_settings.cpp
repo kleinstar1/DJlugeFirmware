@@ -217,6 +217,19 @@ void RuntimeFeatureSettings::init() {
 	    {l10n::getView(STRING_FOR_SHORTCUT_OVERLAY_MENU_AND_CLIP),
 	     static_cast<uint32_t>(RuntimeFeatureStateShortcutOverlay::MenuAndClip)},
 	};
+
+	auto& beatRange = settings[RuntimeFeatureSettingType::DjLugeBeatRange];
+	beatRange.displayName = STRING_FOR_COMMUNITY_FEATURE_BEAT_RANGE;
+	beatRange.xmlName = "djLugeBeatRange";
+	beatRange.value = static_cast<uint32_t>(RuntimeFeatureStateBeatRange::Mid);
+	beatRange.options = {
+	    {l10n::getView(STRING_FOR_DJLUGE_BEAT_RANGE_LOW),
+	     static_cast<uint32_t>(RuntimeFeatureStateBeatRange::Low)},
+	    {l10n::getView(STRING_FOR_DJLUGE_BEAT_RANGE_MID),
+	     static_cast<uint32_t>(RuntimeFeatureStateBeatRange::Mid)},
+	    {l10n::getView(STRING_FOR_DJLUGE_BEAT_RANGE_HIGH),
+	     static_cast<uint32_t>(RuntimeFeatureStateBeatRange::High)},
+	};
 }
 
 void RuntimeFeatureSettings::factoryReset(bool showPopup) {
@@ -233,6 +246,9 @@ void RuntimeFeatureSettings::factoryReset(bool showPopup) {
 }
 
 void RuntimeFeatureSettings::readSettingsFromFile() {
+	auto& beatRange = settings[RuntimeFeatureSettingType::DjLugeBeatRange];
+	beatRange.value = static_cast<uint32_t>(RuntimeFeatureStateBeatRange::Mid);
+
 	FilePointer fp;
 	// CommunityFeatures.XML
 	bool success = StorageManager::fileExists(RUNTIME_FEATURE_SETTINGS_FILE, &fp);
@@ -292,6 +308,12 @@ void RuntimeFeatureSettings::readSettingsFromFile() {
 			for (auto& setting : settings) {
 				if (strcmp(setting.xmlName.data(), currentName.get()) == 0) {
 					found = true;
+					if (setting.xmlName == "djLugeBeatRange"
+					    && currentValue != static_cast<int32_t>(RuntimeFeatureStateBeatRange::Low)
+					    && currentValue != static_cast<int32_t>(RuntimeFeatureStateBeatRange::Mid)
+					    && currentValue != static_cast<int32_t>(RuntimeFeatureStateBeatRange::High)) {
+						currentValue = static_cast<int32_t>(RuntimeFeatureStateBeatRange::Mid);
+					}
 					setting.value = currentValue;
 				}
 			}
@@ -347,5 +369,8 @@ void RuntimeFeatureSettings::writeSettingsToFile() {
 	}
 
 	writer.writeClosingTag(TAG_RUNTIME_FEATURE_SETTINGS);
-	writer.closeFileAfterWriting();
+	error = writer.closeFileAfterWriting();
+	if (error != Error::NONE) {
+		display->displayError(error);
+	}
 }

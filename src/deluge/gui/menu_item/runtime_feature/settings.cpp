@@ -48,6 +48,16 @@ public:
 	}
 };
 
+class BeatRangeSetting final : public Setting {
+public:
+	using Setting::Setting;
+
+	void writeCurrentValue() override {
+		Setting::writeCurrentValue();
+		runtimeFeatureSettings.writeSettingsToFile();
+	}
+};
+
 // Generic menu item instances
 SettingToggle menuDrumRandomizer(RuntimeFeatureSettingType::DrumRandomizer);
 SettingToggle menuFineTempo(RuntimeFeatureSettingType::FineTempoKnob);
@@ -74,6 +84,12 @@ SettingToggle menuTrimFromStartOfAudioClip(RuntimeFeatureSettingType::TrimFromSt
 SettingToggle menuShowBatteryLevel(RuntimeFeatureSettingType::ShowBatteryLevel);
 RoundedCornersSettingToggle menuRoundedCorners(RuntimeFeatureSettingType::RoundedCorners);
 Setting menuShortcutOverlay(RuntimeFeatureSettingType::ShortcutOverlay);
+BeatRangeSetting menuBeatRange(RuntimeFeatureSettingType::DjLugeBeatRange);
+
+std::array<MenuItem*, 1> djLugeSubMenuEntries{&menuBeatRange};
+Submenu menuDJLuge(deluge::l10n::String::STRING_FOR_COMMUNITY_FEATURE_DJLUGE,
+                   deluge::l10n::String::STRING_FOR_COMMUNITY_FEATURE_DJLUGE,
+                   djLugeSubMenuEntries);
 
 std::array<MenuItem*, RuntimeFeatureSettingType::MaxElement - kNonTopLevelSettings> subMenuEntries{
     &menuDrumRandomizer,
@@ -100,7 +116,8 @@ std::array<MenuItem*, RuntimeFeatureSettingType::MaxElement - kNonTopLevelSettin
     &menuRoundedCorners,
     &menuTrimFromStartOfAudioClip,
     &menuShowBatteryLevel,
-    &menuShortcutOverlay};
+    &menuShortcutOverlay,
+    &menuDJLuge};
 
 Settings::Settings(l10n::String name, l10n::String title) : menu_item::Submenu(name, title, subMenuEntries) {
 }
