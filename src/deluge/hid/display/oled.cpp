@@ -130,15 +130,13 @@ void OLED::dismissDJModeOverlay() {
 	}
 }
 
-void OLED::showBeatDetectorDiagnostic(char const* status, char const* bpm, char const* confidence, char const* phase,
-                                      char const* range) {
+void OLED::showBeatDetectorDiagnostic(char const* status, char const* bpm, char const* confidence,
+                                      char const* phase) {
 	beatDetectorDiagnostic.clear();
-	beatDetectorDiagnostic.drawString("BEAT DETECTOR", 0, 0, kTextSpacingX, kTextSpacingY);
-	beatDetectorDiagnostic.drawString(status, 0, 9, kTextSpacingX, kTextSpacingY);
-	beatDetectorDiagnostic.drawString(bpm, 0, 18, kTextSpacingX, kTextSpacingY);
-	beatDetectorDiagnostic.drawString(confidence, 0, 27, kTextSpacingX, kTextSpacingY);
-	beatDetectorDiagnostic.drawString(range, 0, 36, kTextSpacingX, kTextSpacingY);
-	beatDetectorDiagnostic.drawString(phase, 0, 45, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawString(status, 0, 0, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawString(bpm, 0, 14, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawString(confidence, 0, 28, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawString(phase, 0, 42, kTextSpacingX, kTextSpacingY);
 	beatDetectorDiagnostic.drawString("BACK TO EXIT", 0, 56, kTextSpacingX, kTextSpacingY);
 	beatDetectorDiagnosticActive = true;
 	markChanged();

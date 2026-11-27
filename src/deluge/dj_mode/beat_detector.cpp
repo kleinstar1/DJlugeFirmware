@@ -47,7 +47,7 @@ constexpr uint32_t kSilenceFramesBeforeNoInput = 43;
 constexpr uint32_t kMinimumLockConfidence = 45;
 constexpr uint32_t kMinimumRetainedConfidence = 30;
 constexpr uint32_t kLockConfirmations = 3;
-constexpr uint32_t kUnlockConfirmations = 4;
+constexpr uint32_t kUnlockConfirmations = 8;
 
 PLACE_SDRAM_BSS std::array<int16_t, kInputQueueSize> inputQueue{};
 PLACE_SDRAM_BSS std::array<int16_t, kFftSize> frameSamples{};

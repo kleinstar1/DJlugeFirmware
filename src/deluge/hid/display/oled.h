@@ -53,7 +53,7 @@ public:
 	static void showDJModeOverlay(bool isEnabled);
 	static void dismissDJModeOverlay();
 	static void showBeatDetectorDiagnostic(char const* status, char const* bpm, char const* confidence,
-	                                       char const* phase, char const* range);
+	                                       char const* phase);
 	static void dismissBeatDetectorDiagnostic();
 
 	/// Clear the canvas currently being used as the main image.

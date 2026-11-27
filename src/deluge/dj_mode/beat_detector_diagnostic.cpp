@@ -21,7 +21,6 @@
 #include "dj_mode.h"
 #include "hid/display/display.h"
 #include "hid/display/oled.h"
-#include "model/settings/runtime_feature_settings.h"
 #include "printf.h"
 #include <algorithm>
 
@@ -48,30 +47,6 @@ const char* statusText(beat_detector::Status status) {
 	}
 }
 
-const char* rangeText(uint32_t range) {
-	switch (static_cast<RuntimeFeatureStateBeatRange>(range)) {
-	case RuntimeFeatureStateBeatRange::Low:
-		return "LOW";
-	case RuntimeFeatureStateBeatRange::High:
-		return "HIGH";
-	case RuntimeFeatureStateBeatRange::Mid:
-	default:
-		return "MID";
-	}
-}
-
-char rangeCode(uint32_t range) {
-	switch (static_cast<RuntimeFeatureStateBeatRange>(range)) {
-	case RuntimeFeatureStateBeatRange::Low:
-		return 'L';
-	case RuntimeFeatureStateBeatRange::High:
-		return 'H';
-	case RuntimeFeatureStateBeatRange::Mid:
-	default:
-		return 'M';
-	}
-}
-
 void updateOled(const beat_detector::Snapshot& snapshot) {
 	char bpm[12];
 	if (snapshot.status == beat_detector::Status::Locked) {
@@ -93,9 +68,7 @@ void updateOled(const beat_detector::Snapshot& snapshot) {
 		snprintf_(phase, sizeof(phase), "PHASE: --%%");
 	}
 
-	char range[16];
-	snprintf_(range, sizeof(range), "RANGE: %s", rangeText(snapshot.beatRange));
-	hid::display::OLED::showBeatDetectorDiagnostic(statusText(snapshot.status), bpm, confidence, phase, range);
+	hid::display::OLED::showBeatDetectorDiagnostic(statusText(snapshot.status), bpm, confidence, phase);
 }
 
 void updateSevenSegment(const beat_detector::Snapshot& snapshot) {
@@ -130,18 +103,15 @@ void updateSevenSegment(const beat_detector::Snapshot& snapshot) {
 		}
 		break;
 	case 1:
-		snprintf_(text, sizeof(text), "%s", rangeText(snapshot.beatRange));
-		break;
-	case 2:
 		if (snapshot.status == beat_detector::Status::Locked) {
 			const uint32_t bpm = std::min<uint32_t>(999, (snapshot.bpmTenths + 5) / 10);
-			snprintf_(text, sizeof(text), "%c%03u", rangeCode(snapshot.beatRange), bpm);
+			snprintf_(text, sizeof(text), "%03u", bpm);
 		}
 		else {
 			snprintf_(text, sizeof(text), "----");
 		}
 		break;
-	case 3:
+	case 2:
 		snprintf_(text, sizeof(text), "C%03u", static_cast<unsigned>(snapshot.confidence));
 		break;
 	default:
@@ -155,7 +125,7 @@ void updateSevenSegment(const beat_detector::Snapshot& snapshot) {
 	}
 
 	display->displayPopup(text, 0, false, 255, 1, PopupType::NOTIFICATION);
-	sevenSegmentPage = (sevenSegmentPage + 1) % 5;
+	sevenSegmentPage = (sevenSegmentPage + 1) % 4;
 }
 
 } // namespace
