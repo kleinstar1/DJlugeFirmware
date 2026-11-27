@@ -17,6 +17,8 @@
 
 #include "settings.h"
 #include "devSysexSetting.h"
+#include "dj_mode/beat_detector_diagnostic.h"
+#include "dj_mode.h"
 #include "emulated_display.h"
 #include "hid/display/display.h"
 #include "hid/display/oled_canvas/canvas.h"
@@ -58,6 +60,26 @@ public:
 	}
 };
 
+class BeatDetectorDiagnostic final : public MenuItem {
+public:
+	BeatDetectorDiagnostic()
+	    : MenuItem(deluge::l10n::String::STRING_FOR_COMMUNITY_FEATURE_BEAT_DETECTOR) {}
+
+	bool isRelevant(ModControllableAudio*, int32_t) const override { return deluge::dj_mode::isEnabled(); }
+	void beginSession(MenuItem*) override { deluge::dj_mode::beat_detector_diagnostic::start(); }
+	void endSession() override { deluge::dj_mode::beat_detector_diagnostic::stop(); }
+	MenuItem* selectButtonPress() override {
+		deluge::dj_mode::beat_detector_diagnostic::toggle();
+		return NO_NAVIGATION;
+	}
+	ActionResult buttonAction(deluge::hid::Button b, bool on, bool) override {
+		if (on && b == deluge::hid::button::BACK) {
+			deluge::dj_mode::beat_detector_diagnostic::stop();
+		}
+		return ActionResult::NOT_DEALT_WITH;
+	}
+};
+
 // Generic menu item instances
 SettingToggle menuDrumRandomizer(RuntimeFeatureSettingType::DrumRandomizer);
 SettingToggle menuFineTempo(RuntimeFeatureSettingType::FineTempoKnob);
@@ -85,8 +107,9 @@ SettingToggle menuShowBatteryLevel(RuntimeFeatureSettingType::ShowBatteryLevel);
 RoundedCornersSettingToggle menuRoundedCorners(RuntimeFeatureSettingType::RoundedCorners);
 Setting menuShortcutOverlay(RuntimeFeatureSettingType::ShortcutOverlay);
 BeatRangeSetting menuBeatRange(RuntimeFeatureSettingType::DjLugeBeatRange);
+BeatDetectorDiagnostic menuBeatDetectorDiagnostic;
 
-std::array<MenuItem*, 1> djLugeSubMenuEntries{&menuBeatRange};
+std::array<MenuItem*, 2> djLugeSubMenuEntries{&menuBeatRange, &menuBeatDetectorDiagnostic};
 Submenu menuDJLuge(deluge::l10n::String::STRING_FOR_COMMUNITY_FEATURE_DJLUGE,
                    deluge::l10n::String::STRING_FOR_COMMUNITY_FEATURE_DJLUGE,
                    djLugeSubMenuEntries);

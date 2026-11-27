@@ -1,6 +1,6 @@
 # DJLuge user notes
 
-Status: Milestones 1 and 2 implemented.
+Status: Stages 1 and 2 implemented.
 
 ## Purpose
 
@@ -17,6 +17,26 @@ DJLuge is intended to make the Deluge usable as a global DJ instrument alongside
 - Seven-segment hardware has no icon beside its tempo readout. Its tempo popups show one decimal through 999.9 BPM; when tenths would round to 1000.0, they switch to integer formatting.
 - When DJ mode is off, the metronome icon and normal BPM formatting are restored.
 
-External MIDI clock behavior is unchanged, and there is no configuration menu yet.
+External MIDI clock behavior is unchanged. Beat Range remains a DJLuge settings option.
+
+## Temporary beat-detector diagnostic
+
+With DJ mode on, open **Community Features > DJLuge > Beat Detector**. The OLED shows input state, BPM (only when
+locked), confidence, phase, selected range, and a BACK-to-exit hint. On seven-segment hardware, the display cycles
+through status, range, BPM, confidence, and phase. Press BACK to leave the view; in a horizontal menu, select the
+Beat Detector entry again.
+
+Hardware check using only the Deluge controls and screen:
+
+1. Turn DJ mode on with **SHIFT + AFFECT ENTIRE + TEMPO_ENC**, then open the diagnostic view.
+2. With no signal on Line In (or a silent source), wait about one second. Confirm `NO INPUT`, `--.-` BPM, and zero
+   confidence.
+3. Connect a rhythmic Line In source within the selected range, leaving input monitoring off. The display should move
+   to `SEARCHING`, then `LOCKED` after enough onset history accumulates (allow a few seconds); check that BPM,
+   confidence, and phase update.
+4. Change Beat Range from the DJLuge submenu and check that the displayed range changes and detection searches within
+   that range.
+5. Stop the input signal. After the silence timeout, confirm the detector returns to `NO INPUT` and clears BPM rather
+   than retaining the previous estimate. Press BACK to exit the diagnostic.
 
 See [technical.md](./technical.md) for the architecture investigation and implementation notes.

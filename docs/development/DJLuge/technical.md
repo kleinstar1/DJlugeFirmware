@@ -1,6 +1,15 @@
 # DJLuge technical notes
 
-Status: Milestones 1 and 2 are implemented. DJ mode is volatile and starts off after reboot.
+Status: Stages 1 and 2 are implemented. DJ mode is volatile and starts off after reboot.
+
+## Stage 2 beat detector
+
+- While DJ mode is active, the audio engine taps raw interleaved SSI RX samples, downmixes them immediately, and copies mono samples into a fixed SPSC queue. This is independent of input-monitoring state; no later code reads the SSI RX ring for detection.
+- The tap downmixes stereo and averages each pair of 44.1 kHz samples into the detector's 22.05 kHz stream. Queue overflow is detected and clears the detector history rather than joining discontinuous audio.
+- A low-priority cooperative task consumes at most one 256-sample hop, performs at most one 1024-point NE10 FFT, and evaluates at most one bounded autocorrelation lag per call. FFT configuration is obtained before tasks start; all working buffers and histories are fixed-size.
+- Positive spectral flux feeds a 640-hop onset history (about 7.4 seconds). The detector constrains autocorrelation by the selected range: LOW 45–95 BPM, MID 90–150 BPM, HIGH 140–240 BPM. Lock/unlock hysteresis, onset-pattern weighting, continuity, and a smoothed phase estimate reduce false and octave-related transitions.
+- The temporary screen is exposed at **Community Features > DJLuge > Beat Detector** while DJ mode is on. The OLED shows status, BPM, confidence, phase, range, and an exit hint. Seven-segment hardware cycles status, range, BPM, confidence, and phase pages. Press BACK to exit; in a horizontal menu, select the entry again to dismiss it.
+- The detector does not set song tempo, emit MIDI clock, or synchronize beats. The diagnostic renderer runs in its own UI task and is independent of audio/DSP processing.
 
 ## Milestone 1 implementation
 
@@ -37,7 +46,7 @@ The startup record and mode overlay share a canvas-based record/needle drawing h
 
 ## Deferred work
 
-External MIDI clock handling is unchanged. Before synchronization work, trace incoming MIDI clock handling and the `PlaybackHandler` external-clock state so DJ mode can override synchronization without disrupting normal mode. Community Menu integration is also deferred.
+External MIDI clock handling is unchanged. Before synchronization work, trace incoming MIDI clock handling and the `PlaybackHandler` external-clock state so DJ mode can override synchronization without disrupting normal mode. The Beat Detector entry is a temporary development diagnostic and should be replaced or removed in a later presentation stage.
 
 ## Documentation location
 

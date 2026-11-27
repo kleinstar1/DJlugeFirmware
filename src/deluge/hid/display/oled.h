@@ -52,6 +52,9 @@ public:
 	static void dismissStartupScreenBranding();
 	static void showDJModeOverlay(bool isEnabled);
 	static void dismissDJModeOverlay();
+	static void showBeatDetectorDiagnostic(char const* status, char const* bpm, char const* confidence,
+	                                       char const* phase, char const* range);
+	static void dismissBeatDetectorDiagnostic();
 
 	/// Clear the canvas currently being used as the main image.
 	///
@@ -110,6 +113,7 @@ public:
 	static oled_canvas::Canvas console;
 	static oled_canvas::Canvas startupSplash;
 	static oled_canvas::Canvas djModeOverlay;
+	static oled_canvas::Canvas beatDetectorDiagnostic;
 
 	// pointer to one of the three above (the one currently displayed)
 	static uint8_t (*oledCurrentImage)[OLED_MAIN_WIDTH_PIXELS];

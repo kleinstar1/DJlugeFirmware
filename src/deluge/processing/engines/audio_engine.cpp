@@ -20,6 +20,8 @@
 #include "chrono"
 #include "definitions.h"
 #include "definitions_cxx.hpp"
+#include "dj_mode.h"
+#include "dj_mode/beat_detector.h"
 #include "dsp/reverb/reverb.hpp"
 #include "dsp/timestretch/time_stretcher.h"
 #include "extern.h"
@@ -1307,6 +1309,7 @@ bool doSomeOutputting() {
 	StereoSample* __restrict__ renderingBufferOutputPosNow = renderingBufferOutputPos;
 	int32_t* __restrict__ i2sTXBufferPosNow = (int32_t*)i2sTXBufferPos;
 	int32_t* __restrict__ inputReadPos = (int32_t*)i2sRXBufferPos;
+	const bool tapLineIn = deluge::dj_mode::isEnabled();
 
 	while (renderingBufferOutputPosNow != renderingBufferOutputEnd) {
 
@@ -1335,6 +1338,10 @@ bool doSomeOutputting() {
 		int32_t lAdjusted = lAdjustedBig >> 32;
 		int32_t rAdjusted = rAdjustedBig >> 32;
 
+		if (tapLineIn) {
+			deluge::dj_mode::beat_detector::tapRawLineInSample(inputReadPos[0], inputReadPos[1]);
+		}
+
 		if (doMonitoring) {
 
 			if (monitoringAction == MonitoringAction::SUBTRACT_RIGHT_CHANNEL) {
@@ -1355,10 +1362,11 @@ bool doSomeOutputting() {
 				}
 			}
 
-			inputReadPos += NUM_MONO_INPUT_CHANNELS;
-			if (inputReadPos >= getRxBufferEnd()) {
-				inputReadPos -= SSI_RX_BUFFER_NUM_SAMPLES * NUM_MONO_INPUT_CHANNELS;
-			}
+		}
+
+		inputReadPos += NUM_MONO_INPUT_CHANNELS;
+		if (inputReadPos >= getRxBufferEnd()) {
+			inputReadPos -= SSI_RX_BUFFER_NUM_SAMPLES * NUM_MONO_INPUT_CHANNELS;
 		}
 
 		outputBufferForResampling[numSamplesOutputted].l = lshiftAndSaturate<AUDIO_OUTPUT_GAIN_DOUBLINGS>(lAdjusted);

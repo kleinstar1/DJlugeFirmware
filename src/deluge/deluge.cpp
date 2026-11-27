@@ -19,6 +19,8 @@
 
 #include "RZA1/sdhi/inc/sdif.h"
 #include "definitions_cxx.hpp"
+#include "dj_mode/beat_detector.h"
+#include "dj_mode/beat_detector_diagnostic.h"
 #include "drivers/pic/pic.h"
 #include "gui/ui/audio_recorder.h"
 #include "gui/ui/browser/browser.h"
@@ -530,6 +532,8 @@ extern "C" volatile uint32_t usbLock;
 extern "C" void usb_main_host(void);
 
 void registerTasks() {
+	deluge::dj_mode::beat_detector::init();
+
 	// addRepeatingTask arguments are:
 	//
 	// - priority (lower = more important)
@@ -586,6 +590,8 @@ void registerTasks() {
 	// Check for and handle queued SysEx traffic
 	addRepeatingTask([]() { smSysex::handleNextSysEx(); }, p++, 0.0002, 0.0002, 0.01, "Handle pending SysEx traffic.",
 	                 RESOURCE_SD);
+	addRepeatingTask(&deluge::dj_mode::beat_detector_diagnostic::routine, p++, 0.1, 0.1, 0.5,
+	                 "DJ beat diagnostic", RESOURCE_NONE);
 
 	// 21-29: Low priority (30 for dyn tasks)
 	p = 21;
@@ -599,6 +605,8 @@ void registerTasks() {
 	// formerly part of cluster loading (why? no idea), actions undo/redo midi commands
 	addRepeatingTask([]() { playbackHandler.slowRoutine(); }, p++, 0.01, 0.09, 0.1, "playback slow routine",
 	                 RESOURCE_SD);
+	addRepeatingTask(&deluge::dj_mode::beat_detector::processTask, p++, 0.001, 0.002, 0.05, "DJ beat detector",
+	                 RESOURCE_NONE);
 	// 31-39: Idle priority (40 for dyn tasks)
 	p = 31;
 	addRepeatingTask(&(PIC::flush), p++, 0.001, 0.001, 0.02, "PIC flush", RESOURCE_NONE);

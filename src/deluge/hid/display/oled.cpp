@@ -59,6 +59,7 @@ oled_canvas::Canvas OLED::popup;
 oled_canvas::Canvas OLED::console;
 oled_canvas::Canvas OLED::startupSplash;
 oled_canvas::Canvas OLED::djModeOverlay;
+oled_canvas::Canvas OLED::beatDetectorDiagnostic;
 
 bool OLED::needsSending;
 uint32_t OLED::mainImageGeneration;
@@ -81,6 +82,7 @@ constexpr int32_t kDJModeOverlayDurationMs = 1000;
 bool startupScreenBrandingActive = false;
 bool startupScreenBrandingTimerStarted = false;
 bool djModeOverlayActive = false;
+bool beatDetectorDiagnosticActive = false;
 
 void drawRecordSymbol(oled_canvas::Canvas& canvas, int32_t centerX, int32_t centerY) {
 	canvas.drawCircle(centerX, centerY, 14);
@@ -124,6 +126,27 @@ void OLED::dismissDJModeOverlay() {
 	if (djModeOverlayActive) {
 		djModeOverlayActive = false;
 		uiTimerManager.unsetTimer(TimerName::DJ_MODE_OVERLAY);
+		markChanged();
+	}
+}
+
+void OLED::showBeatDetectorDiagnostic(char const* status, char const* bpm, char const* confidence, char const* phase,
+                                      char const* range) {
+	beatDetectorDiagnostic.clear();
+	beatDetectorDiagnostic.drawString("BEAT DETECTOR", 0, 0, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawString(status, 0, 9, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawString(bpm, 0, 18, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawString(confidence, 0, 27, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawString(range, 0, 36, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawString(phase, 0, 45, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawString("BACK TO EXIT", 0, 56, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnosticActive = true;
+	markChanged();
+}
+
+void OLED::dismissBeatDetectorDiagnostic() {
+	if (beatDetectorDiagnosticActive) {
+		beatDetectorDiagnosticActive = false;
 		markChanged();
 	}
 }
@@ -457,7 +480,10 @@ void OLED::sendMainImage() {
 
 	oledCurrentImage = &main.hackGetImageStore()[0];
 
-	if (djModeOverlayActive) {
+	if (beatDetectorDiagnosticActive) {
+		oledCurrentImage = &beatDetectorDiagnostic.hackGetImageStore()[0];
+	}
+	else if (djModeOverlayActive) {
 		oledCurrentImage = &djModeOverlay.hackGetImageStore()[0];
 	}
 	else if (startupScreenBrandingActive) {
