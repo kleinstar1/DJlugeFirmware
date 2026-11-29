@@ -52,8 +52,9 @@ public:
 	static void dismissStartupScreenBranding();
 	static void showDJModeOverlay(bool isEnabled);
 	static void dismissDJModeOverlay();
-	static void showBeatDetectorDiagnostic(char const* status, char const* bpm, char const* confidence,
-	                                       char const* phase);
+	static void showBeatDetectorDiagnostic(char const* status, char const* detectedBpm, char const* appliedBpm,
+	                                       char const* confidence, uint8_t phasePercent,
+	                                       char const* selectedParameter, bool showParameterChangeOverlay);
 	static void dismissBeatDetectorDiagnostic();
 
 	/// Clear the canvas currently being used as the main image.

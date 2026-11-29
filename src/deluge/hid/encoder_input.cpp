@@ -17,6 +17,7 @@
 
 #include "hid/encoder_input.h"
 #include "definitions_cxx.hpp"
+#include "dj_mode/beat_detector_diagnostic.h"
 #include "extern.h"
 #include "gui/ui/ui.h"
 #include "gui/views/automation_view.h"
@@ -43,6 +44,8 @@ static uint32_t timeNextSDTestAction = 0;
 static int32_t nextSDTestDirection = 1;
 
 static uint32_t encodersWaitingForCardRoutineEnd;
+static int32_t diagnosticModEncoderEdgeRemainder[2]{};
+static bool diagnosticModEncoderWasActive = false;
 
 void interpretEncodersTask() {
 	poll_encoder_pins();
@@ -57,6 +60,51 @@ bool interpretEncoders(bool skipActioning) {
 
 	skipActioning |= sdRoutineLock; // if the "sd routine" is yielding then always defer actioning encoders
 	bool anything = false;
+
+	const bool diagnosticActive = deluge::dj_mode::beat_detector_diagnostic::isActive();
+	if (diagnosticActive != diagnosticModEncoderWasActive) {
+		diagnosticModEncoderEdgeRemainder[0] = 0;
+		diagnosticModEncoderEdgeRemainder[1] = 0;
+		diagnosticModEncoderWasActive = diagnosticActive;
+	}
+	if (diagnosticActive) {
+		const int32_t verticalDelta = scrollY.take();
+		const int32_t horizontalDelta = scrollX.take();
+		if (verticalDelta != 0 || horizontalDelta != 0) {
+			anything = true;
+			Buttons::flushPendingChordEvents(skipActioning);
+			if (verticalDelta != 0) {
+				deluge::dj_mode::beat_detector_diagnostic::verticalEncoderAction(verticalDelta);
+			}
+			if (horizontalDelta != 0) {
+				deluge::dj_mode::beat_detector_diagnostic::horizontalEncoderAction(horizontalDelta);
+			}
+		}
+
+		for (int32_t e = 0; e < 2; ++e) {
+			const int8_t edgeDelta = modEncoderAt(e).take();
+			if (edgeDelta == 0) {
+				continue;
+			}
+			anything = true;
+			Buttons::flushPendingChordEvents(skipActioning);
+			const int32_t accumulatedEdges = diagnosticModEncoderEdgeRemainder[e] + edgeDelta;
+			const int32_t turnDelta = accumulatedEdges / 4;
+			diagnosticModEncoderEdgeRemainder[e] = accumulatedEdges % 4;
+			if (turnDelta != 0) {
+				if (e == 0) {
+					deluge::dj_mode::beat_detector_diagnostic::verticalEncoderAction(turnDelta);
+				}
+				else {
+					deluge::dj_mode::beat_detector_diagnostic::horizontalEncoderAction(turnDelta);
+				}
+			}
+		}
+	}
+	else {
+		diagnosticModEncoderEdgeRemainder[0] = 0;
+		diagnosticModEncoderEdgeRemainder[1] = 0;
+	}
 
 	if (!skipActioning) {
 		encodersWaitingForCardRoutineEnd = 0;

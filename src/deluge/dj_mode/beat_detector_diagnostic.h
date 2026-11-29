@@ -17,12 +17,16 @@
 
 #pragma once
 
+#include <cstdint>
+
 namespace deluge::dj_mode::beat_detector_diagnostic {
 
 void start();
 void stop();
 void toggle();
 bool isActive();
+void horizontalEncoderAction(int32_t offset);
+void verticalEncoderAction(int32_t offset);
 void routine();
 
 } // namespace deluge::dj_mode::beat_detector_diagnostic

@@ -31,14 +31,32 @@ enum class Status : uint8_t {
 struct Snapshot {
 	Status status{Status::NoInput};
 	uint16_t bpmTenths{0};
+	uint16_t appliedBpmTenths{0};
 	uint8_t confidence{0};
 	uint8_t phasePercent{0};
 	uint32_t beatRange{0};
+	bool hasAppliedBpm{false};
+};
+
+struct TempoRangeBounds {
+	uint32_t minimumBpm;
+	uint32_t maximumBpm;
+};
+
+struct TuningParameters {
+	uint8_t retainedConfidenceThreshold;
+	uint8_t unlockConfirmations;
+	uint8_t lockConfidenceThreshold;
+	uint8_t lockStabilityScans;
 };
 
 bool init();
 void tapRawLineInSample(int32_t left, int32_t right);
 void processTask();
 Snapshot getSnapshot();
+TempoRangeBounds getTempoRangeBounds(uint32_t range);
+TuningParameters getTuningParameters();
+void setTuningParameters(TuningParameters parameters);
+void resetTuningParameters();
 
 } // namespace deluge::dj_mode::beat_detector

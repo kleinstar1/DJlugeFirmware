@@ -22,6 +22,8 @@
 #include "dj_mode.h"
 #include "dsp/fft/fft_config_manager.h"
 #include "model/settings/runtime_feature_settings.h"
+#include "model/song/song.h"
+#include "playback/playback_handler.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -44,10 +46,19 @@ constexpr uint64_t kLagNumerator = 60ULL * kAnalysisRate;
 constexpr uint64_t kBpmTenthsNumerator = 10ULL * kLagNumerator;
 constexpr uint32_t kSilenceThreshold = 200;
 constexpr uint32_t kSilenceFramesBeforeNoInput = 43;
-constexpr uint32_t kMinimumLockConfidence = 45;
-constexpr uint32_t kMinimumRetainedConfidence = 30;
-constexpr uint32_t kLockConfirmations = 3;
-constexpr uint32_t kUnlockConfirmations = 8;
+constexpr uint8_t kDefaultRetainedConfidenceThreshold = 30;
+constexpr uint8_t kMinimumRetainedConfidenceThreshold = 20;
+constexpr uint8_t kMaximumRetainedConfidenceThreshold = 40;
+constexpr uint8_t kDefaultUnlockConfirmations = 8;
+constexpr uint8_t kMinimumUnlockConfirmations = 8;
+constexpr uint8_t kMaximumUnlockConfirmations = 16;
+constexpr uint8_t kDefaultLockConfidenceThreshold = 45;
+constexpr uint8_t kMinimumLockConfidenceThreshold = 40;
+constexpr uint8_t kMaximumLockConfidenceThreshold = 65;
+constexpr uint8_t kDefaultLockStabilityScans = 3;
+constexpr uint8_t kMinimumLockStabilityScans = 3;
+constexpr uint8_t kMaximumLockStabilityScans = 8;
+constexpr uint32_t kCandidateLagToleranceQ8 = 128;
 
 PLACE_SDRAM_BSS std::array<int16_t, kInputQueueSize> inputQueue{};
 PLACE_SDRAM_BSS std::array<int16_t, kFftSize> frameSamples{};
@@ -64,8 +75,15 @@ ne10_fft_r2c_cfg_int32_t fftConfig = nullptr;
 std::atomic<uint32_t> inputWriteIndex{0};
 std::atomic<uint32_t> inputReadIndex{0};
 std::atomic<bool> inputOverrun{false};
+std::atomic<uint8_t> retainedConfidenceThreshold{kDefaultRetainedConfidenceThreshold};
+std::atomic<uint8_t> unlockConfirmations{kDefaultUnlockConfirmations};
+std::atomic<uint8_t> lockConfidenceThreshold{kDefaultLockConfidenceThreshold};
+std::atomic<uint8_t> lockStabilityScans{kDefaultLockStabilityScans};
 
 Snapshot currentSnapshot{};
+uint16_t appliedBpmTenths = 0;
+bool hasAppliedBpm = false;
+bool pendingTempoTransfer = false;
 uint32_t frameWriteIndex = 0;
 uint32_t frameSampleCount = 0;
 uint32_t historyWriteIndex = 0;
@@ -77,6 +95,7 @@ uint32_t scanMaximumLag = 0;
 uint32_t scanLag = 0;
 uint32_t scanMeanOnset = 0;
 uint32_t lastLockedLagQ8 = 0;
+uint32_t lastLockCandidateLagQ8 = 0;
 uint32_t phaseIncrementQ16 = 0;
 uint16_t phaseQ16 = 0;
 uint8_t consecutiveLockCandidates = 0;
@@ -102,6 +121,7 @@ void clearAnalysisState(Status status) {
 	scanLag = 0;
 	scanMeanOnset = 0;
 	lastLockedLagQ8 = 0;
+	lastLockCandidateLagQ8 = 0;
 	phaseIncrementQ16 = 0;
 	phaseQ16 = 0;
 	consecutiveLockCandidates = 0;
@@ -110,6 +130,7 @@ void clearAnalysisState(Status status) {
 	scanActive = false;
 	scanDirty = false;
 	phaseInitialized = false;
+	pendingTempoTransfer = false;
 	currentSnapshot = Snapshot{.status = status};
 	previousMagnitudes.fill(0);
 	lagScores.fill(0);
@@ -268,6 +289,7 @@ uint16_t estimatePhaseQ16(uint32_t lag) {
 }
 
 void finishCorrelationScan() {
+	const bool wasLocked = currentSnapshot.status == Status::Locked;
 	uint32_t bestRawScore = 0;
 	uint32_t bestAdjustedScore = 0;
 	uint32_t selectedLag = scanMinimumLag;
@@ -341,9 +363,12 @@ void finishCorrelationScan() {
 	currentSnapshot.confidence = confidence;
 
 	if (currentSnapshot.status == Status::Locked) {
-		if (confidence < kMinimumRetainedConfidence) {
-			consecutiveWeakCandidates = std::min<uint8_t>(consecutiveWeakCandidates + 1, kUnlockConfirmations);
-			if (consecutiveWeakCandidates >= kUnlockConfirmations) {
+		const uint8_t minimumRetainedConfidence = retainedConfidenceThreshold.load(std::memory_order_relaxed);
+		const uint8_t requiredUnlockConfirmations = unlockConfirmations.load(std::memory_order_relaxed);
+		if (confidence < minimumRetainedConfidence) {
+			consecutiveWeakCandidates =
+			    std::min<uint8_t>(consecutiveWeakCandidates + 1, requiredUnlockConfirmations);
+			if (consecutiveWeakCandidates >= requiredUnlockConfirmations) {
 				currentSnapshot.status = Status::Searching;
 				currentSnapshot.bpmTenths = 0;
 				consecutiveLockCandidates = 0;
@@ -384,11 +409,23 @@ void finishCorrelationScan() {
 			currentSnapshot.phasePercent = static_cast<uint8_t>((phaseQ16 * 100U) >> 16);
 		}
 	}
-	else if (confidence >= kMinimumLockConfidence) {
-		consecutiveLockCandidates = std::min<uint8_t>(consecutiveLockCandidates + 1, kLockConfirmations);
-		if (consecutiveLockCandidates >= kLockConfirmations) {
+	else if (confidence >= lockConfidenceThreshold.load(std::memory_order_relaxed)) {
+		const uint8_t requiredStabilityScans = lockStabilityScans.load(std::memory_order_relaxed);
+		// Half a lag frame bounds lock acquisition to the resolution of the integer-lag correlation search.
+		const uint32_t candidateLagDifference =
+		    lagQ8 > lastLockCandidateLagQ8 ? lagQ8 - lastLockCandidateLagQ8 : lastLockCandidateLagQ8 - lagQ8;
+		if (consecutiveLockCandidates == 0 || candidateLagDifference > kCandidateLagToleranceQ8) {
+			consecutiveLockCandidates = 1;
+		}
+		else {
+			consecutiveLockCandidates =
+			    std::min<uint8_t>(static_cast<uint8_t>(consecutiveLockCandidates + 1), requiredStabilityScans);
+		}
+		lastLockCandidateLagQ8 = lagQ8;
+		if (consecutiveLockCandidates >= requiredStabilityScans) {
 			currentSnapshot.status = Status::Locked;
 			currentSnapshot.bpmTenths = static_cast<uint16_t>(bpmTenths);
+			pendingTempoTransfer = !wasLocked;
 			lastLockedLagQ8 = lagQ8;
 			phaseQ16 = estimatePhaseQ16(selectedLag);
 			phaseInitialized = true;
@@ -399,12 +436,37 @@ void finishCorrelationScan() {
 	}
 	else {
 		consecutiveLockCandidates = 0;
+		lastLockCandidateLagQ8 = 0;
 	}
 
 	scanActive = false;
+	if (currentSnapshot.status != Status::Locked) {
+		pendingTempoTransfer = false;
+	}
 	if (scanDirty) {
 		beginCorrelationScan();
 	}
+}
+
+void transferLockedTempoIfPending() {
+	if (!pendingTempoTransfer) {
+		return;
+	}
+	if (currentSnapshot.status != Status::Locked) {
+		pendingTempoTransfer = false;
+		return;
+	}
+	if (currentSnapshot.confidence < retainedConfidenceThreshold.load(std::memory_order_relaxed)) {
+		return;
+	}
+	if (!currentSong || playbackHandler.isExternalClockActive()) {
+		return;
+	}
+
+	currentSong->setBPM(static_cast<float>(currentSnapshot.bpmTenths) / 10.0f, false);
+	appliedBpmTenths = currentSnapshot.bpmTenths;
+	hasAppliedBpm = true;
+	pendingTempoTransfer = false;
 }
 
 void processOneCorrelationLag() {
@@ -481,6 +543,41 @@ void processFrame() {
 }
 
 } // namespace
+
+TempoRangeBounds getTempoRangeBounds(uint32_t range) {
+	return {getMinimumTempoBpm(range), getMaximumTempoBpm(range)};
+}
+
+TuningParameters getTuningParameters() {
+	return {retainedConfidenceThreshold.load(std::memory_order_relaxed),
+	        unlockConfirmations.load(std::memory_order_relaxed),
+	        lockConfidenceThreshold.load(std::memory_order_relaxed),
+	        lockStabilityScans.load(std::memory_order_relaxed)};
+}
+
+void setTuningParameters(TuningParameters parameters) {
+	retainedConfidenceThreshold.store(
+	    std::clamp(parameters.retainedConfidenceThreshold, kMinimumRetainedConfidenceThreshold,
+	               kMaximumRetainedConfidenceThreshold),
+	    std::memory_order_relaxed);
+	unlockConfirmations.store(
+	    std::clamp(parameters.unlockConfirmations, kMinimumUnlockConfirmations, kMaximumUnlockConfirmations),
+	    std::memory_order_relaxed);
+	lockConfidenceThreshold.store(
+	    std::clamp(parameters.lockConfidenceThreshold, kMinimumLockConfidenceThreshold,
+	               kMaximumLockConfidenceThreshold),
+	    std::memory_order_relaxed);
+	lockStabilityScans.store(
+	    std::clamp(parameters.lockStabilityScans, kMinimumLockStabilityScans, kMaximumLockStabilityScans),
+	    std::memory_order_relaxed);
+}
+
+void resetTuningParameters() {
+	retainedConfidenceThreshold.store(kDefaultRetainedConfidenceThreshold, std::memory_order_relaxed);
+	unlockConfirmations.store(kDefaultUnlockConfirmations, std::memory_order_relaxed);
+	lockConfidenceThreshold.store(kDefaultLockConfidenceThreshold, std::memory_order_relaxed);
+	lockStabilityScans.store(kDefaultLockStabilityScans, std::memory_order_relaxed);
+}
 
 bool init() {
 	if (initialized) {
@@ -562,11 +659,14 @@ void processTask() {
 	if (scanActive) {
 		processOneCorrelationLag();
 	}
+	transferLockedTempoIfPending();
 }
 
 Snapshot getSnapshot() {
 	Snapshot result = currentSnapshot;
 	result.beatRange = runtimeFeatureSettings.get(RuntimeFeatureSettingType::DjLugeBeatRange);
+	result.appliedBpmTenths = appliedBpmTenths;
+	result.hasAppliedBpm = hasAppliedBpm;
 	return result;
 }
 

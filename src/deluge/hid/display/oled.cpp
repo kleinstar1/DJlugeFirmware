@@ -130,14 +130,31 @@ void OLED::dismissDJModeOverlay() {
 	}
 }
 
-void OLED::showBeatDetectorDiagnostic(char const* status, char const* bpm, char const* confidence,
-                                      char const* phase) {
+void OLED::showBeatDetectorDiagnostic(char const* status, char const* detectedBpm, char const* appliedBpm,
+                                      char const* confidence, uint8_t phasePercent, char const* selectedParameter,
+                                      bool showParameterChangeOverlay) {
 	beatDetectorDiagnostic.clear();
 	beatDetectorDiagnostic.drawString(status, 0, 0, kTextSpacingX, kTextSpacingY);
-	beatDetectorDiagnostic.drawString(bpm, 0, 14, kTextSpacingX, kTextSpacingY);
-	beatDetectorDiagnostic.drawString(confidence, 0, 28, kTextSpacingX, kTextSpacingY);
-	beatDetectorDiagnostic.drawString(phase, 0, 42, kTextSpacingX, kTextSpacingY);
-	beatDetectorDiagnostic.drawString("BACK TO EXIT", 0, 56, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawString(detectedBpm, 0, 9, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawString(appliedBpm, 0, 18, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawString(confidence, 0, 27, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawString("PHASE", 0, 36, kTextSpacingX, kTextSpacingY);
+
+	constexpr int32_t barLeft = 0;
+	constexpr int32_t barTop = 43;
+	constexpr int32_t barRight = OLED_MAIN_WIDTH_PIXELS - 1;
+	constexpr int32_t barBottom = 50;
+	beatDetectorDiagnostic.drawRectangle(barLeft, barTop, barRight, barBottom);
+	const int32_t fillRight =
+	    barLeft + ((barRight - barLeft - 1) * std::min<uint8_t>(phasePercent, 100)) / 100;
+	if (phasePercent > 0) {
+		for (int32_t y = barTop + 1; y < barBottom; ++y) {
+			beatDetectorDiagnostic.drawHorizontalLine(y, barLeft + 1, fillRight);
+		}
+	}
+	beatDetectorDiagnostic.drawString(selectedParameter, 0, 55, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.invertArea(0, showParameterChangeOverlay ? OLED_MAIN_WIDTH_PIXELS : 96, 54, 63);
+	beatDetectorDiagnostic.drawString("BACK", 100, 55, kTextSpacingX, kTextSpacingY);
 	beatDetectorDiagnosticActive = true;
 	markChanged();
 }

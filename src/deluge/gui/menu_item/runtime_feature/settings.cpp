@@ -17,14 +17,17 @@
 
 #include "settings.h"
 #include "devSysexSetting.h"
+#include "dj_mode/beat_detector.h"
 #include "dj_mode/beat_detector_diagnostic.h"
 #include "dj_mode.h"
 #include "emulated_display.h"
 #include "hid/display/display.h"
 #include "hid/display/oled_canvas/canvas.h"
+#include "printf.h"
 #include "setting.h"
 #include "shift_is_sticky.h"
 #include <array>
+#include <string_view>
 
 extern deluge::gui::menu_item::runtime_feature::Setting runtimeFeatureSettingMenuItem;
 
@@ -54,10 +57,36 @@ class BeatRangeSetting final : public Setting {
 public:
 	using Setting::Setting;
 
+	deluge::vector<std::string_view> getOptions(OptType) override {
+		constexpr std::array<uint32_t, 3> ranges{
+		    static_cast<uint32_t>(RuntimeFeatureStateBeatRange::Low),
+		    static_cast<uint32_t>(RuntimeFeatureStateBeatRange::Mid),
+		    static_cast<uint32_t>(RuntimeFeatureStateBeatRange::High),
+		};
+		constexpr std::array<deluge::l10n::String, 3> names{
+		    deluge::l10n::String::STRING_FOR_DJLUGE_BEAT_RANGE_LOW,
+		    deluge::l10n::String::STRING_FOR_DJLUGE_BEAT_RANGE_MID,
+		    deluge::l10n::String::STRING_FOR_DJLUGE_BEAT_RANGE_HIGH,
+		};
+		deluge::vector<std::string_view> options;
+		for (size_t i = 0; i < ranges.size(); ++i) {
+			const auto bounds = deluge::dj_mode::beat_detector::getTempoRangeBounds(ranges[i]);
+			const auto name = deluge::l10n::getView(names[i]);
+			snprintf_(optionLabels_[i], sizeof(optionLabels_[i]), "%.*s (%u-%u BPM)",
+			          static_cast<int>(name.size()), name.data(), static_cast<unsigned>(bounds.minimumBpm),
+			          static_cast<unsigned>(bounds.maximumBpm));
+			options.emplace_back(optionLabels_[i]);
+		}
+		return options;
+	}
+
 	void writeCurrentValue() override {
 		Setting::writeCurrentValue();
 		runtimeFeatureSettings.writeSettingsToFile();
 	}
+
+private:
+	char optionLabels_[3][32]{};
 };
 
 class BeatDetectorDiagnostic final : public MenuItem {
