@@ -18,6 +18,8 @@
 #include "playback/playback_handler.h"
 #include "definitions_cxx.hpp"
 #include "dj_mode.h"
+#include "dj_mode/beat_detector_diagnostic.h"
+#include "dj_mode/beat_detector.h"
 #include "gui/l10n/l10n.h"
 #include "gui/menu_item/sync_level.h"
 #include "gui/ui/audio_recorder.h"
@@ -76,6 +78,8 @@
 #include "timers_interrupts/timers_interrupts.h"
 #include "util/cfunctions.h"
 #include "util/functions.h"
+#include <algorithm>
+#include <cmath>
 #include <math.h>
 #include <new>
 
@@ -93,6 +97,43 @@ extern void songLoaded(Song* song);
 GlobalMIDICommand pendingGlobalMIDICommand = GlobalMIDICommand::NONE; // -1 means none
 int32_t pendingGlobalMIDICommandNumClustersWritten;
 extern uint8_t currentlyAccessingCard;
+
+namespace {
+
+constexpr uint32_t kDJBeatRestartTimeoutSamples = 5 * kSampleRate;
+constexpr uint32_t kDJTempoNudgeUpdateIntervalSamples = kSampleRate / 200;
+constexpr uint32_t kDJTempoNudgeReturnDelaySamples = kSampleRate / 4;
+constexpr float kDJTempoNudgeStepBpm = 0.1f;
+constexpr float kDJTempoNudgeMaximumBpm = 5.0f;
+
+void showDJBeatRestartPopup(char const* oledText, char const* sevenSegmentText, bool persistent) {
+	if (display->haveOLED()) {
+		deluge::hid::display::OLED::popupText(oledText, persistent, PopupType::DJ_BEAT_RESTART);
+	}
+	else if (persistent) {
+		display->displayPopup(sevenSegmentText, 0, false, 255, 1, PopupType::DJ_BEAT_RESTART);
+	}
+	else {
+		display->displayPopup(sevenSegmentText, 2, false, 255, 1, PopupType::DJ_BEAT_RESTART);
+	}
+}
+
+void clearDJBeatRestartPopup() {
+	if (display->hasPopupOfType(PopupType::DJ_BEAT_RESTART)) {
+		display->cancelPopup();
+	}
+}
+
+void showDJAutoBpmPopup(char const* oledText, char const* sevenSegmentText) {
+	if (display->haveOLED()) {
+		deluge::hid::display::OLED::popupText(oledText, false, PopupType::DJ_AUTO_BPM);
+	}
+	else {
+		display->displayPopup(sevenSegmentText, 2, false, 255, 1, PopupType::DJ_AUTO_BPM);
+	}
+}
+
+} // namespace
 
 // FineTempoKnob variable
 int32_t tempoKnobMode = 1;
@@ -143,6 +184,9 @@ void PlaybackHandler::routine() {
 		//  todo - should add the ability to block the task in the task manager instead but whatever
 		return;
 	}
+	serviceDJBeatQuantizedRestart();
+	serviceDJTempoNudge();
+
 	// Check analog clock input
 	if (triggerClockRisingEdgesProcessed != triggerClockRisingEdgesReceived) {
 		uint32_t time =
@@ -713,6 +757,15 @@ void PlaybackHandler::actionTimerTick() {
 
 	actionTimerTickPart2();
 
+	if (isInternalClockActive()) {
+		const int64_t beatTick = lastTimerTickActioned + metronomeOffset;
+		const uint32_t quarterNoteLength = currentSong->getQuarterNoteLength();
+		if (beatTick >= 0 && (beatTick % quarterNoteLength) == 0) {
+			lastInternalBeatEventTime.store(AudioEngine::audioSampleTimer, std::memory_order_relaxed);
+			internalBeatEventSequence.fetch_add(1, std::memory_order_release);
+		}
+	}
+
 	currentlyActioningTimerTick = false;
 }
 
@@ -1053,26 +1106,27 @@ void PlaybackHandler::actionSwungTick() {
 				actionTimerTickPart2();
 			}
 
-			// If metronome on, make sure we stop on the right tick for that...
-			if (metronomeOn) {
 doMetronome:
+			{
 				uint64_t currentMetronomeTick = lastSwungTickActioned;
 				if (!ticksLeftInCountIn) {
 					currentMetronomeTick += metronomeOffset;
 				}
+				const uint32_t swungTicksPerQuarterNote = currentSong->getQuarterNoteLength();
 
-				uint32_t swungTicksPerQuarterNote = currentSong->getQuarterNoteLength();
+				// If metronome on, make sure we stop on the right tick for that...
+				if (metronomeOn) {
+					if ((currentMetronomeTick % swungTicksPerQuarterNote) == 0) {
+						uint32_t phaseIncrement =
+						    ((currentMetronomeTick % (swungTicksPerQuarterNote << 2)) == 0) ? 128411753 : 50960238;
+						AudioEngine::metronome.trigger(phaseIncrement);
+					}
 
-				if ((currentMetronomeTick % swungTicksPerQuarterNote) == 0) {
-					uint32_t phaseIncrement =
-					    ((currentMetronomeTick % (swungTicksPerQuarterNote << 2)) == 0) ? 128411753 : 50960238;
-					AudioEngine::metronome.trigger(phaseIncrement);
+					int32_t ticksIntoCurrentBeep = currentMetronomeTick % swungTicksPerQuarterNote;
+					int32_t swungTicksTilNextMetronomeEvent =
+					    swungTicksPerQuarterNote - ticksIntoCurrentBeep; // Ticks til next beep
+					swungTicksTilNextEvent = std::min(swungTicksTilNextEvent, swungTicksTilNextMetronomeEvent);
 				}
-
-				int32_t ticksIntoCurrentBeep = currentMetronomeTick % swungTicksPerQuarterNote;
-				int32_t swungTicksTilNextMetronomeEvent =
-				    swungTicksPerQuarterNote - ticksIntoCurrentBeep; // Ticks til next beep
-				swungTicksTilNextEvent = std::min(swungTicksTilNextEvent, swungTicksTilNextMetronomeEvent);
 			}
 		}
 	}
@@ -2287,38 +2341,261 @@ void PlaybackHandler::commandEditTempoFine(int8_t offset) {
 	}
 }
 
+void PlaybackHandler::armDJBeatQuantizedRestart() {
+	using deluge::dj_mode::beat_detector::Status;
+
+	if (djBeatRestartArmed) {
+		djBeatRestartArmed = false;
+		clearDJBeatRestartPopup();
+		showDJBeatRestartPopup("RESTART CANCELLED", "CANCEL", false);
+		return;
+	}
+
+	if (deluge::dj_mode::beat_detector::getSnapshot().status != Status::Locked) {
+		showDJBeatRestartPopup("BEAT NOT LOCKED\nCANNOT RESTART", "NO LOCK", false);
+		return;
+	}
+	if (isExternalClockActive()) {
+		showDJBeatRestartPopup("EXTERNAL CLOCK\nRESTART BLOCKED", "EXT CLK", false);
+		return;
+	}
+	if (recording == RecordingMode::ARRANGEMENT) {
+		showDJBeatRestartPopup("ARRANGEMENT REC\nRESTART BLOCKED", "REC ON", false);
+		return;
+	}
+
+	djBeatRestartArmTime = AudioEngine::audioSampleTimer;
+	djBeatRestartBeatSequence = deluge::dj_mode::beat_detector::getBeatEventSequence();
+	djBeatRestartArmed = true;
+	showDJBeatRestartPopup("WAITING FOR BEAT\nNEXT BEAT...", "WAIT BEAT", true);
+}
+
+void PlaybackHandler::serviceDJBeatQuantizedRestart() {
+	if (!djBeatRestartArmed) {
+		return;
+	}
+	if (!deluge::dj_mode::isEnabled()) {
+		djBeatRestartArmed = false;
+		clearDJBeatRestartPopup();
+		return;
+	}
+
+	const auto detector = deluge::dj_mode::beat_detector::getSnapshot();
+	if (detector.status != deluge::dj_mode::beat_detector::Status::Locked) {
+		djBeatRestartArmed = false;
+		clearDJBeatRestartPopup();
+		showDJBeatRestartPopup("BEAT LOCK LOST\nRESTART CANCELLED", "LOCK LOST", false);
+		return;
+	}
+
+	if (deluge::dj_mode::beat_detector::getBeatEventSequence() != djBeatRestartBeatSequence) {
+		const uint32_t beatTime = deluge::dj_mode::beat_detector::getLastBeatEventTime();
+		if (static_cast<uint32_t>(beatTime - djBeatRestartArmTime) < kDJBeatRestartTimeoutSamples) {
+			djBeatRestartArmed = false;
+			clearDJBeatRestartPopup();
+			if (playbackState) {
+				forceResetPlayPos(currentSong, true);
+			}
+			else {
+				setupPlaybackUsingInternalClock(0, false, true, true);
+			}
+			return;
+		}
+	}
+
+	if (static_cast<uint32_t>(AudioEngine::audioSampleTimer - djBeatRestartArmTime)
+	    >= kDJBeatRestartTimeoutSamples) {
+		djBeatRestartArmed = false;
+		clearDJBeatRestartPopup();
+		showDJBeatRestartPopup("NO BEAT FOUND\nRESTART CANCELLED", "NO BEAT", false);
+	}
+}
+
+void PlaybackHandler::serviceDJTempoNudge() {
+	if (!djTempoNudgeActive) {
+		return;
+	}
+
+	if (djTempoNudgeSong != currentSong || !deluge::dj_mode::isEnabled()) {
+		cancelDJTempoNudge();
+		return;
+	}
+
+	if (currentSong->timePerTimerTickBig != djTempoNudgeLastAppliedTimePerTick) {
+		cancelDJTempoNudge();
+		return;
+	}
+
+	const uint32_t now = AudioEngine::audioSampleTimer;
+	if (static_cast<uint32_t>(now - djTempoNudgeLastTurnTime) >= kDJTempoNudgeReturnDelaySamples) {
+		djTempoNudgeTargetOffset = 0.0f;
+	}
+	if (static_cast<uint32_t>(now - djTempoNudgeLastUpdateTime) < kDJTempoNudgeUpdateIntervalSamples) {
+		return;
+	}
+	djTempoNudgeLastUpdateTime = now;
+
+	const float difference = djTempoNudgeTargetOffset - djTempoNudgeCurrentOffset;
+	if (std::abs(difference) < 0.001f) {
+		djTempoNudgeCurrentOffset = djTempoNudgeTargetOffset;
+	}
+	else {
+		djTempoNudgeCurrentOffset += difference * 0.25f;
+	}
+
+	if (djTempoNudgeCurrentOffset == 0.0f && djTempoNudgeTargetOffset == 0.0f) {
+		cancelDJTempoNudge();
+		return;
+	}
+
+	const double adjustedTimePerTick =
+	    static_cast<double>(djTempoNudgeBaseTimePerTick) * djTempoNudgeBaseBpm
+	    / (djTempoNudgeBaseBpm + djTempoNudgeCurrentOffset);
+	currentSong->setTimePerTimerTick(static_cast<uint64_t>(adjustedTimePerTick), false);
+	djTempoNudgeLastAppliedTimePerTick = currentSong->timePerTimerTickBig;
+	deluge::dj_mode::beat_detector_diagnostic::recordTempoActualBpm(calculateBPMForDisplay());
+}
+
+void PlaybackHandler::cancelDJTempoNudge() {
+	if (djTempoNudgeActive && djTempoNudgeSong == currentSong && currentSong
+	    && currentSong->timePerTimerTickBig == djTempoNudgeLastAppliedTimePerTick) {
+		currentSong->setTimePerTimerTick(djTempoNudgeBaseTimePerTick, false);
+		deluge::dj_mode::beat_detector_diagnostic::recordTempoActualBpm(calculateBPMForDisplay());
+	}
+	djTempoNudgeActive = false;
+	djTempoNudgeSong = nullptr;
+	djTempoNudgeBaseTimePerTick = 0;
+	djTempoNudgeLastAppliedTimePerTick = 0;
+	djTempoNudgeCurrentOffset = 0.0f;
+	djTempoNudgeTargetOffset = 0.0f;
+}
+
+void PlaybackHandler::toggleAutomaticBpmApplication() {
+	const bool enabled = !deluge::dj_mode::beat_detector::getSnapshot().automaticBpmApplicationEnabled;
+	const float bpmBefore = currentSong ? calculateBPMForDisplay() : 0.0f;
+	deluge::dj_mode::beat_detector::setAutomaticBpmApplicationEnabled(enabled);
+	deluge::dj_mode::beat_detector_diagnostic::recordTempoOutcome(
+	    enabled ? deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::AutomaticBpmOn
+	            : deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::AutomaticBpmOff,
+	    bpmBefore, currentSong ? calculateBPMForDisplay() : 0.0f);
+	showDJAutoBpmPopup(enabled ? "AUTO BPM ON" : "AUTO BPM OFF", enabled ? "AUTO ON" : "AUTO OFF");
+}
+
+void PlaybackHandler::cancelDJTempoNudgeForTempoChange() {
+	cancelDJTempoNudge();
+}
+
+uint32_t PlaybackHandler::getInternalBeatEventSequence() const {
+	return internalBeatEventSequence.load(std::memory_order_acquire);
+}
+
+uint32_t PlaybackHandler::getLastInternalBeatEventTime() const {
+	return lastInternalBeatEventTime.load(std::memory_order_relaxed);
+}
+
 void PlaybackHandler::tempoEncoderAction(int8_t offset, bool encoderButtonPressed, bool shiftButtonPressed) {
+	const float bpmBefore = currentSong ? calculateBPMForDisplay() : 0.0f;
+	auto recordOutcome = [this, bpmBefore](deluge::dj_mode::beat_detector_diagnostic::TempoControlPath path) {
+		deluge::dj_mode::beat_detector_diagnostic::recordTempoOutcome(
+		    path, bpmBefore, currentSong ? calculateBPMForDisplay() : 0.0f);
+	};
 
 	if (Buttons::isButtonPressed(deluge::hid::button::TAP_TEMPO)) {
 		if (display->hasPopupOfType(PopupType::SWING)) {
 			// If not yet displaying, don't change the value
-			return commandEditSwingInterval(offset);
+			commandEditSwingInterval(offset);
+			recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::SwingIntervalAdjust);
 		}
 		else {
-			return commandDisplaySwingInterval();
+			commandDisplaySwingInterval();
+			recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::SwingIntervalDisplay);
 		}
+		return;
 	}
 
 	offset = std::max((int8_t)-1, std::min((int8_t)1, offset));
 
 	// Nudging sync
 	if (Buttons::isButtonPressed(deluge::hid::button::X_ENC)) {
-		return commandNudgeClock(offset);
+		commandNudgeClock(offset);
+		recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::ClockNudge);
+		return;
+	}
+
+	else if (deluge::dj_mode::isEnabled() && !Buttons::isButtonPressed(deluge::hid::button::LEARN)) {
+		if (encoderButtonPressed) {
+			Buttons::noteDJTempoEncoderRotation();
+			if (isExternalClockActive() || !currentSong) {
+				recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::Blocked);
+				return;
+			}
+			cancelDJTempoNudge();
+			if (shiftButtonPressed) {
+				const int32_t tempoBPMInTenths =
+				    static_cast<int32_t>(calculateBPMForDisplay() * 10.0f + 0.5f) + offset * 10;
+				if (tempoBPMInTenths > 0) {
+					const float tempoBPM = tempoBPMInTenths / 10.0f;
+					currentSong->setBPM(tempoBPM, true);
+					displayTempoBPM(tempoBPM);
+				}
+				recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::PermanentCoarse);
+			}
+			else {
+				if (offset != 0) {
+					commandEditTempoFine(offset);
+				}
+				recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::PermanentFine);
+			}
+		}
+		else {
+			if (!isInternalClockActive() || isExternalClockActive() || !currentSong) {
+				recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::Blocked);
+				return;
+			}
+			if (djTempoNudgeActive
+			    && (djTempoNudgeSong != currentSong
+			        || currentSong->timePerTimerTickBig != djTempoNudgeLastAppliedTimePerTick)) {
+				cancelDJTempoNudge();
+			}
+			if (!djTempoNudgeActive) {
+				djTempoNudgeActive = true;
+				djTempoNudgeSong = currentSong;
+				djTempoNudgeBaseTimePerTick = currentSong->timePerTimerTickBig;
+				djTempoNudgeLastAppliedTimePerTick = djTempoNudgeBaseTimePerTick;
+				djTempoNudgeBaseBpm = currentSong->calculateBPM();
+				djTempoNudgeCurrentOffset = 0.0f;
+				djTempoNudgeTargetOffset = 0.0f;
+				djTempoNudgeLastUpdateTime = AudioEngine::audioSampleTimer;
+			}
+			const float minimumNudgeOffset =
+			    std::clamp(-djTempoNudgeBaseBpm + kDJTempoNudgeStepBpm, -kDJTempoNudgeMaximumBpm,
+			               kDJTempoNudgeMaximumBpm);
+			djTempoNudgeTargetOffset =
+			    std::clamp(djTempoNudgeTargetOffset + offset * kDJTempoNudgeStepBpm, minimumNudgeOffset,
+			               kDJTempoNudgeMaximumBpm);
+			djTempoNudgeLastTurnTime = AudioEngine::audioSampleTimer;
+			recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::TemporaryNudge);
+		}
 	}
 
 	// Adjust swing
 	else if (shiftButtonPressed) {
 		if (display->hasPopupOfType(PopupType::SWING)) {
-			return commandEditSwingAmount(offset);
+			commandEditSwingAmount(offset);
+			recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::SwingAmountAdjust);
 		}
 		else {
-			return commandDisplaySwingAmount();
+			commandDisplaySwingAmount();
+			recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::SwingAmountDisplay);
 		}
+		return;
 	}
 
 	// If MIDI learn button down, change clock out scale
 	else if (Buttons::isButtonPressed(deluge::hid::button::LEARN)) {
-		return commandEditClockOutScale(offset);
+		commandEditClockOutScale(offset);
+		recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::ClockOutScale);
+		return;
 	}
 
 	// Otherwise, change tempo
@@ -2350,15 +2627,21 @@ void PlaybackHandler::tempoEncoderAction(int8_t offset, bool encoderButtonPresse
 				bool button = Buttons::isButtonPressed(deluge::hid::button::TEMPO_ENC);
 
 				if (feature == button) {
-					return commandEditTempoCoarse(offset);
+					commandEditTempoCoarse(offset);
+					recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::NormalCoarse);
 				}
 				else {
-					return commandEditTempoFine(offset);
+					commandEditTempoFine(offset);
+					recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::NormalFine);
 				}
 			}
 			else {
 				commandDisplayTempo();
+				recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::TempoDisplay);
 			}
+		}
+		else {
+			recordOutcome(deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::Blocked);
 		}
 	}
 }
@@ -2888,8 +3171,8 @@ void PlaybackHandler::tapTempoButtonPress(bool useNormalTapTempoBehaviour) {
 		tapTempoFirstPressTime = AudioEngine::audioSampleTimer;
 	}
 	else {
-		uint64_t totalTimeBetweenBig = (uint64_t)(uint32_t)(AudioEngine::audioSampleTimer - tapTempoFirstPressTime)
-		                               << 32;
+		uint64_t totalTimeBetweenBig =
+		    (uint64_t)(uint32_t)(AudioEngine::audioSampleTimer - tapTempoFirstPressTime) << 32;
 		uint64_t timePerQuarterNoteBig = totalTimeBetweenBig / tapTempoNumPresses;
 
 		int16_t magnitudeChange = currentSong->insideWorldTickMagnitude + 3;

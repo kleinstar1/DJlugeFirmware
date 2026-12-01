@@ -36,6 +36,7 @@ struct Snapshot {
 	uint8_t phasePercent{0};
 	uint32_t beatRange{0};
 	bool hasAppliedBpm{false};
+	bool automaticBpmApplicationEnabled{true};
 };
 
 struct TempoRangeBounds {
@@ -54,9 +55,12 @@ bool init();
 void tapRawLineInSample(int32_t left, int32_t right);
 void processTask();
 Snapshot getSnapshot();
+uint32_t getBeatEventSequence();
+uint32_t getLastBeatEventTime();
 TempoRangeBounds getTempoRangeBounds(uint32_t range);
 TuningParameters getTuningParameters();
 void setTuningParameters(TuningParameters parameters);
 void resetTuningParameters();
+void setAutomaticBpmApplicationEnabled(bool enabled);
 
 } // namespace deluge::dj_mode::beat_detector

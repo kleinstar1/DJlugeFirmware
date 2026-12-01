@@ -130,31 +130,17 @@ void OLED::dismissDJModeOverlay() {
 	}
 }
 
-void OLED::showBeatDetectorDiagnostic(char const* status, char const* detectedBpm, char const* appliedBpm,
-                                      char const* confidence, uint8_t phasePercent, char const* selectedParameter,
-                                      bool showParameterChangeOverlay) {
+void OLED::showBeatDetectorDiagnostic(char const* const* lines, uint8_t lineCount, uint8_t phasePercent) {
 	beatDetectorDiagnostic.clear();
-	beatDetectorDiagnostic.drawString(status, 0, 0, kTextSpacingX, kTextSpacingY);
-	beatDetectorDiagnostic.drawString(detectedBpm, 0, 9, kTextSpacingX, kTextSpacingY);
-	beatDetectorDiagnostic.drawString(appliedBpm, 0, 18, kTextSpacingX, kTextSpacingY);
-	beatDetectorDiagnostic.drawString(confidence, 0, 27, kTextSpacingX, kTextSpacingY);
-	beatDetectorDiagnostic.drawString("PHASE", 0, 36, kTextSpacingX, kTextSpacingY);
-
-	constexpr int32_t barLeft = 0;
-	constexpr int32_t barTop = 43;
-	constexpr int32_t barRight = OLED_MAIN_WIDTH_PIXELS - 1;
-	constexpr int32_t barBottom = 50;
-	beatDetectorDiagnostic.drawRectangle(barLeft, barTop, barRight, barBottom);
-	const int32_t fillRight =
-	    barLeft + ((barRight - barLeft - 1) * std::min<uint8_t>(phasePercent, 100)) / 100;
-	if (phasePercent > 0) {
-		for (int32_t y = barTop + 1; y < barBottom; ++y) {
-			beatDetectorDiagnostic.drawHorizontalLine(y, barLeft + 1, fillRight);
-		}
+	for (uint8_t line = 0; line < lineCount && line < 8; ++line) {
+		beatDetectorDiagnostic.drawString(lines[line], 0, static_cast<int32_t>(line) * 8, kTextSpacingX, kTextSpacingY);
 	}
-	beatDetectorDiagnostic.drawString(selectedParameter, 0, 55, kTextSpacingX, kTextSpacingY);
-	beatDetectorDiagnostic.invertArea(0, showParameterChangeOverlay ? OLED_MAIN_WIDTH_PIXELS : 96, 54, 63);
-	beatDetectorDiagnostic.drawString("BACK", 100, 55, kTextSpacingX, kTextSpacingY);
+	beatDetectorDiagnostic.drawHorizontalLine(7, 109, OLED_MAIN_WIDTH_PIXELS - 1);
+	const int32_t phaseWidth = (19 * std::min<uint8_t>(phasePercent, 100)) / 100;
+	if (phaseWidth > 0) {
+		beatDetectorDiagnostic.invertArea(109, phaseWidth, 7, 7);
+	}
+	beatDetectorDiagnostic.drawString("BACK", 100, 56, kTextSpacingX, kTextSpacingY);
 	beatDetectorDiagnosticActive = true;
 	markChanged();
 }

@@ -18,6 +18,7 @@
 #pragma once
 
 #include "definitions_cxx.hpp"
+#include <atomic>
 #include "util/d_string.h"
 #include <cstdint>
 
@@ -72,6 +73,11 @@ public:
 	void stopMessageReceived();
 	void clockMessageReceived(uint32_t time);
 	void tempoEncoderAction(int8_t offset, bool encoderButtonPressed, bool shiftButtonPressed);
+	void armDJBeatQuantizedRestart();
+	void toggleAutomaticBpmApplication();
+	void cancelDJTempoNudgeForTempoChange();
+	uint32_t getInternalBeatEventSequence() const;
+	uint32_t getLastInternalBeatEventTime() const;
 	bool isCurrentlyRecording();
 	void positionPointerReceived(uint8_t data1, uint8_t data2);
 	void doSongSwap(bool preservePlayPosition = false);
@@ -262,8 +268,25 @@ private:
 	int32_t numInputTicksToSkip;
 	uint32_t skipAnalogClocks;
 	uint32_t skipMidiClocks;
+	bool djBeatRestartArmed = false;
+	uint32_t djBeatRestartArmTime = 0;
+	uint32_t djBeatRestartBeatSequence = 0;
+	bool djTempoNudgeActive = false;
+	float djTempoNudgeBaseBpm = 0.0f;
+	float djTempoNudgeCurrentOffset = 0.0f;
+	float djTempoNudgeTargetOffset = 0.0f;
+	uint64_t djTempoNudgeBaseTimePerTick = 0;
+	uint64_t djTempoNudgeLastAppliedTimePerTick = 0;
+	uint32_t djTempoNudgeLastUpdateTime = 0;
+	uint32_t djTempoNudgeLastTurnTime = 0;
+	Song* djTempoNudgeSong = nullptr;
+	std::atomic<uint32_t> internalBeatEventSequence{0};
+	std::atomic<uint32_t> lastInternalBeatEventTime{0};
 
 	void resetTimePerInternalTickMovingAverage();
+	void serviceDJBeatQuantizedRestart();
+	void serviceDJTempoNudge();
+	void cancelDJTempoNudge();
 	void getCurrentTempoParams(int32_t* magnitude, int8_t* whichValue);
 	void getTempoParamsFromTimePer(uint64_t timePer, int32_t* magnitude, int8_t* whichValue);
 	void displayTempoFromParams(int32_t magnitude, int8_t whichValue);

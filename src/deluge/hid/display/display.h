@@ -35,6 +35,10 @@ enum class PopupType {
 	THRESHOLD_RECORDING_MODE,
 	/// Used for popups in the horizontal menu when changing value
 	NOTIFICATION,
+	/// Waiting and feedback for DJ-mode beat-quantized restart.
+	DJ_BEAT_RESTART,
+	/// Confirmation when automatic DJ BPM application is toggled.
+	DJ_AUTO_BPM,
 	// Note: Add here more popup types
 };
 

@@ -17,6 +17,7 @@
 
 #include "hid/encoder_input.h"
 #include "definitions_cxx.hpp"
+#include "dj_mode.h"
 #include "dj_mode/beat_detector_diagnostic.h"
 #include "extern.h"
 #include "gui/ui/ui.h"
@@ -62,17 +63,33 @@ bool interpretEncoders(bool skipActioning) {
 	bool anything = false;
 
 	const bool diagnosticActive = deluge::dj_mode::beat_detector_diagnostic::isActive();
+	const int32_t horizontalPending = scrollX.peek();
+	const int32_t verticalPending = scrollY.peek();
+	const int32_t tempoPending = tempo.peek();
+	const int32_t upperGoldPending = modEncoderAt(1).peek();
+	const int32_t lowerGoldPending = modEncoderAt(0).peek();
+	if (diagnosticActive) {
+		deluge::dj_mode::beat_detector_diagnostic::recordEncoderQueueSnapshot(
+		    horizontalPending, verticalPending, tempoPending, upperGoldPending, lowerGoldPending);
+	}
 	if (diagnosticActive != diagnosticModEncoderWasActive) {
 		diagnosticModEncoderEdgeRemainder[0] = 0;
 		diagnosticModEncoderEdgeRemainder[1] = 0;
 		diagnosticModEncoderWasActive = diagnosticActive;
 	}
 	if (diagnosticActive) {
+		bool diagnosticEncoderInputHandled = false;
 		const int32_t verticalDelta = scrollY.take();
 		const int32_t horizontalDelta = scrollX.take();
+		int32_t upperGoldEdgesTaken = 0;
+		int32_t upperGoldDetentsTaken = 0;
+		int32_t lowerGoldEdgesTaken = 0;
+		int32_t lowerGoldDetentsTaken = 0;
+		deluge::dj_mode::beat_detector_diagnostic::recordDiagnosticEncoderDispatch(
+		    horizontalDelta, verticalDelta, 0, 0, 0, 0);
 		if (verticalDelta != 0 || horizontalDelta != 0) {
 			anything = true;
-			Buttons::flushPendingChordEvents(skipActioning);
+			diagnosticEncoderInputHandled = true;
 			if (verticalDelta != 0) {
 				deluge::dj_mode::beat_detector_diagnostic::verticalEncoderAction(verticalDelta);
 			}
@@ -83,14 +100,26 @@ bool interpretEncoders(bool skipActioning) {
 
 		for (int32_t e = 0; e < 2; ++e) {
 			const int8_t edgeDelta = modEncoderAt(e).take();
+			if (e == 0) {
+				lowerGoldEdgesTaken = edgeDelta;
+			}
+			else {
+				upperGoldEdgesTaken = edgeDelta;
+			}
 			if (edgeDelta == 0) {
 				continue;
 			}
 			anything = true;
-			Buttons::flushPendingChordEvents(skipActioning);
+			diagnosticEncoderInputHandled = true;
 			const int32_t accumulatedEdges = diagnosticModEncoderEdgeRemainder[e] + edgeDelta;
 			const int32_t turnDelta = accumulatedEdges / 4;
 			diagnosticModEncoderEdgeRemainder[e] = accumulatedEdges % 4;
+			if (e == 0) {
+				lowerGoldDetentsTaken = turnDelta;
+			}
+			else {
+				upperGoldDetentsTaken = turnDelta;
+			}
 			if (turnDelta != 0) {
 				if (e == 0) {
 					deluge::dj_mode::beat_detector_diagnostic::verticalEncoderAction(turnDelta);
@@ -99,6 +128,11 @@ bool interpretEncoders(bool skipActioning) {
 					deluge::dj_mode::beat_detector_diagnostic::horizontalEncoderAction(turnDelta);
 				}
 			}
+			deluge::dj_mode::beat_detector_diagnostic::recordDiagnosticEncoderDispatch(
+			    0, 0, upperGoldEdgesTaken, upperGoldDetentsTaken, lowerGoldEdgesTaken, lowerGoldDetentsTaken);
+		}
+		if (diagnosticEncoderInputHandled) {
+			Buttons::flushPendingChordEvents(skipActioning);
 		}
 	}
 	else {
@@ -128,6 +162,9 @@ bool interpretEncoders(bool skipActioning) {
 	for (int32_t e = 0; e < (int32_t)kNumFunctionEncoders; e++) {
 		// 0=scrollY 1=scrollX 2=tempo 3=select
 		DetentedEncoder* const funcPtrs[] = {&scrollY, &scrollX, &tempo, &select};
+		if (diagnosticActive && e < 2) {
+			continue;
+		}
 		bool isScrollY = (e == 0);
 		if (!isScrollY) {
 
@@ -147,6 +184,12 @@ bool interpretEncoders(bool skipActioning) {
 			anything = true;
 
 			int32_t detentDelta = fe.take();
+			if (e == 2) {
+				deluge::dj_mode::beat_detector_diagnostic::recordTempoEncoderInput(
+				    tempoPending, detentDelta, Buttons::isButtonPressed(deluge::hid::button::TEMPO_ENC),
+				    Buttons::isShiftButtonPressed(),
+				    Buttons::isButtonPressed(deluge::hid::button::TAP_TEMPO));
+			}
 
 			// Handlers that take int8_t (tempo, select) get a saturating narrowing cast so that very fast
 			// spinning cannot overflow the parameter type.  Horizontal/vertical actions take int32_t and
@@ -184,11 +227,15 @@ checkResult:
 				     || (getCurrentUI() == &automationView && automationView.inNoteEditor()))
 				    && runtimeFeatureSettings.get(RuntimeFeatureSettingType::Quantize)
 				           == RuntimeFeatureStateToggle::On) {
+					deluge::dj_mode::beat_detector_diagnostic::recordTempoDispatchTarget(
+					    deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::InstrumentDispatch);
 					instrumentClipView.tempoEncoderAction(saturatedDelta,
 					                                      Buttons::isButtonPressed(deluge::hid::button::TEMPO_ENC),
 					                                      Buttons::isShiftButtonPressed());
 				}
 				else {
+					deluge::dj_mode::beat_detector_diagnostic::recordTempoDispatchTarget(
+					    deluge::dj_mode::beat_detector_diagnostic::TempoControlPath::PlaybackDispatch);
 					playbackHandler.tempoEncoderAction(saturatedDelta,
 					                                   Buttons::isButtonPressed(deluge::hid::button::TEMPO_ENC),
 					                                   Buttons::isShiftButtonPressed());
@@ -215,6 +262,9 @@ checkResult:
 	if (!skipActioning || currentUIMode == UI_MODE_LOADING_SONG_UNESSENTIAL_SAMPLES_ARMED) {
 		// Mod knobs
 		for (int32_t e = 0; e < 2; e++) {
+			if (diagnosticActive) {
+				continue;
+			}
 			// 0=mod0 (lower gold), 1=mod1 (upper gold)
 			auto& encoder = modEncoderAt(e);
 

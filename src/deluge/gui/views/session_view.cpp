@@ -18,6 +18,7 @@
 #include "gui/views/session_view.h"
 #include "definitions_cxx.hpp"
 #include "dj_mode.h"
+#include "dj_mode/beat_detector.h"
 #include "dsp/compressor/rms_feedback.h"
 #include "extern.h"
 #include "gui/colour/colour.h"
@@ -96,6 +97,8 @@ using namespace gui;
 PLACE_SDRAM_BSS SessionView sessionView{};
 
 namespace {
+constexpr uint32_t kDJInternalBeatFlashSamples = kSampleRate / 12;
+
 // Keyboard view's sidebar columns morph to/from the Session colours of the clip's row. The mute colour PadLEDs
 // already has; hand it the section colour, unless the clip's row is off-screen and there is nothing to morph to.
 void setUpKeyboardSidebarMorph(int32_t clipRow) {
@@ -2116,26 +2119,82 @@ void SessionView::displayTempoBPM(deluge::hid::display::oled_canvas::Canvas& can
 	int32_t yPos = OLED_MAIN_TOPMOST_PIXEL + 3;
 	bool djModeEnabled = deluge::dj_mode::isEnabled();
 
-	int32_t metronomeIconSpacingX = 7 + 3;
+	const int32_t iconAreaSpacingX = djModeEnabled ? 20 : 10;
 
 	if (clearArea) {
-		canvas.clearAreaExact(OLED_MAIN_WIDTH_PIXELS - (kTextSpacingX * 6) - metronomeIconSpacingX,
+		canvas.clearAreaExact(OLED_MAIN_WIDTH_PIXELS - (kTextSpacingX * 6) - iconAreaSpacingX,
 		                      OLED_MAIN_TOPMOST_PIXEL, OLED_MAIN_WIDTH_PIXELS - 1, yPos + kTextSpacingY);
 	}
 
 	canvas.drawStringAlignRight(tempoBPM.c_str(), yPos, kTextSpacingX, kTextSpacingY);
 
 	int32_t stringLength = tempoBPM.size();
-	int32_t metronomeIconStartX = OLED_MAIN_WIDTH_PIXELS - (kTextSpacingX * stringLength) - metronomeIconSpacingX;
+	int32_t iconStartX = OLED_MAIN_WIDTH_PIXELS - (kTextSpacingX * stringLength) - iconAreaSpacingX;
 	if (djModeEnabled) {
-		canvas.drawCircle(metronomeIconStartX + 2, yPos + 4, 2);
-		canvas.drawPixel(metronomeIconStartX + 2, yPos + 4);
-		canvas.drawLine(metronomeIconStartX + 4, yPos + 2, metronomeIconStartX + 6, yPos);
+		const auto detector = deluge::dj_mode::beat_detector::getSnapshot();
+		const uint32_t now = AudioEngine::audioSampleTimer;
+		const uint32_t detectorBeatSequence = deluge::dj_mode::beat_detector::getBeatEventSequence();
+		const bool recordLocked = detector.status == deluge::dj_mode::beat_detector::Status::Locked;
+		const bool recordPulse =
+		    recordLocked && detectorBeatSequence != 0
+		    && static_cast<uint32_t>(now - deluge::dj_mode::beat_detector::getLastBeatEventTime())
+		           < kDJInternalBeatFlashSamples;
+		const uint32_t internalBeatSequence = playbackHandler.getInternalBeatEventSequence();
+		const bool metronomePulse =
+		    internalBeatSequence != 0
+		    && static_cast<uint32_t>(now - playbackHandler.getLastInternalBeatEventTime())
+		           < kDJInternalBeatFlashSamples;
+
+		canvas.drawCircle(iconStartX + 2, yPos + 4, 2);
+		if (recordPulse) {
+			canvas.drawPixel(iconStartX + 2, yPos + 4);
+			canvas.drawLine(iconStartX + 4, yPos + 2, iconStartX + 6, yPos);
+		}
+		const int32_t metronomeIconStartX = iconStartX + 10;
+		canvas.drawGraphicMultiLine(deluge::hid::display::OLED::metronomeIcon, metronomeIconStartX, yPos, 7);
+		if (metronomePulse) {
+			canvas.drawCircle(metronomeIconStartX + 3, yPos + 5, 1, true);
+		}
+		lastRecordIndicatorLocked = recordLocked;
+		lastRecordIndicatorPulse = recordPulse;
+		lastMetronomeIndicatorPulse = metronomePulse;
+		tempoIndicatorCacheValid = true;
 	}
 	else {
-		canvas.drawGraphicMultiLine(deluge::hid::display::OLED::metronomeIcon, metronomeIconStartX, yPos, 7);
+		canvas.drawGraphicMultiLine(deluge::hid::display::OLED::metronomeIcon, iconStartX, yPos, 7);
+		tempoIndicatorCacheValid = false;
 	}
 	lastDisplayedDJMode = djModeEnabled;
+}
+
+void SessionView::refreshDJTempoIndicators() {
+	if (!display->haveOLED() || !deluge::dj_mode::isEnabled()
+	    || deluge::hid::display::OLED::isPermanentPopupPresent()) {
+		return;
+	}
+
+	const auto detector = deluge::dj_mode::beat_detector::getSnapshot();
+	const uint32_t now = AudioEngine::audioSampleTimer;
+	const bool recordLocked = detector.status == deluge::dj_mode::beat_detector::Status::Locked;
+	const bool recordPulse =
+	    recordLocked && deluge::dj_mode::beat_detector::getBeatEventSequence() != 0
+	    && static_cast<uint32_t>(now - deluge::dj_mode::beat_detector::getLastBeatEventTime())
+	           < kDJInternalBeatFlashSamples;
+	const bool metronomePulse =
+	    playbackHandler.getInternalBeatEventSequence() != 0
+	    && static_cast<uint32_t>(now - playbackHandler.getLastInternalBeatEventTime())
+	           < kDJInternalBeatFlashSamples;
+	if (tempoIndicatorCacheValid && recordLocked == lastRecordIndicatorLocked
+	    && recordPulse == lastRecordIndicatorPulse && metronomePulse == lastMetronomeIndicatorPulse) {
+		return;
+	}
+
+	DEF_STACK_STRING_BUF(tempoBPM, 10);
+	const float tempo = playbackHandler.calculateBPMForDisplay();
+	playbackHandler.getTempoStringForOLED(tempo, tempoBPM);
+	displayTempoBPM(deluge::hid::display::OLED::main, tempoBPM, true);
+	lastDisplayedTempo = tempo;
+	deluge::hid::display::OLED::markChanged();
 }
 
 void SessionView::displayCurrentRootNoteAndScaleName(deluge::hid::display::oled_canvas::Canvas& canvas,
@@ -2231,6 +2290,7 @@ void SessionView::graphicsRoutine() {
 
 	if (display->haveOLED()) {
 		displayPotentialTempoChange(this);
+		refreshDJTempoIndicators();
 	}
 
 	bool reallyNoTickSquare = (!playbackHandler.isEitherClockActive() || currentUIMode == UI_MODE_EXPLODE_ANIMATION

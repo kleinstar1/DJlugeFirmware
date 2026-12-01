@@ -148,6 +148,7 @@ public:
 	// display tempo
 	void displayPotentialTempoChange(UI* ui);
 	void displayTempoBPM(deluge::hid::display::oled_canvas::Canvas& canvas, StringBuf& tempoBPM, bool clearArea);
+	void refreshDJTempoIndicators();
 	float lastDisplayedTempo = 0;
 	bool lastDisplayedDJMode = false;
 
@@ -165,6 +166,10 @@ public:
 private:
 	int32_t lastLaunchCountdown = 0;
 	uint32_t launchCountdownImageGeneration = 0;
+	bool tempoIndicatorCacheValid = false;
+	bool lastRecordIndicatorLocked = false;
+	bool lastRecordIndicatorPulse = false;
+	bool lastMetronomeIndicatorPulse = false;
 
 	// These and other (future) commandXXX methods perform actions triggered by HID, but contain
 	// no dispatch logic.

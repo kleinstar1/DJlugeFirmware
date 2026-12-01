@@ -27,6 +27,7 @@ ActionResult buttonAction(deluge::hid::Button b, bool on, bool inCardRoutine);
 void flushPendingChordEvents(bool inCardRoutine = false);
 void commandToggleShift(bool on);
 bool isButtonPressed(deluge::hid::Button b);
+void noteDJTempoEncoderRotation();
 bool isAnyOfButtonsPressed(std::initializer_list<deluge::hid::Button> buttons);
 bool isShiftButtonPressed();
 bool isShiftStuck();

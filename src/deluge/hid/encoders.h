@@ -64,6 +64,9 @@ public:
 	/// True if any detent steps are waiting to be consumed.
 	bool pending() const { return pos.load(std::memory_order_relaxed) != 0; }
 
+	/// Returns the queued signed detent count without consuming it.
+	int32_t peek() const { return pos.load(std::memory_order_relaxed); }
+
 	/// Returns the accumulated signed detent count and resets pos to 0.
 	int32_t take() { return pos.exchange(0, std::memory_order_relaxed); }
 
@@ -106,6 +109,9 @@ public:
 
 	/// True if any ticks are waiting to be consumed.
 	bool pending() const { return pos.load(std::memory_order_relaxed) != 0; }
+
+	/// Returns the queued signed edge count without consuming it.
+	int8_t peek() const { return pos.load(std::memory_order_relaxed); }
 
 	/// Returns the accumulated tick count and resets pos to 0.
 	int8_t take() { return pos.exchange(0, std::memory_order_relaxed); }

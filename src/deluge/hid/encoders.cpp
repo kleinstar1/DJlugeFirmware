@@ -17,6 +17,7 @@
 
 #include "hid/encoders.h"
 #include "OSLikeStuff/timers_interrupts/timers_interrupts.h"
+#include "dj_mode/beat_detector_diagnostic.h"
 #include "hid/encoder_quadrature.h"
 #include <algorithm>
 
@@ -82,6 +83,7 @@ constexpr EncoderIrqEntry kEncoderIrqMap[kNumEncoders] = {
 void apply_encoder_edges(size_t index, int8_t movement) {
 	if (movement == 0)
 		return;
+	deluge::dj_mode::beat_detector_diagnostic::recordQuadratureMovement(static_cast<uint8_t>(index), movement);
 	switch (index) {
 	case 0:
 		scrollY.apply_edges(movement);
@@ -110,7 +112,9 @@ void encoderIrqHandler(uint32_t /*sense*/) {
 	bool a = readInput(1, m.irqPin) != 0;
 	bool b = readInput(1, m.compPin) != 0;
 
-	apply_encoder_edges(IDX, decoders[IDX].observeAEdge(a, b, m.invert));
+	const int8_t movement = decoders[IDX].observeAEdge(a, b, m.invert);
+	deluge::dj_mode::beat_detector_diagnostic::recordEncoderIrqMovement(static_cast<uint8_t>(IDX), movement);
+	apply_encoder_edges(IDX, movement);
 
 	// Wake the (otherwise self-blocked) encoder task so it actions this movement.
 	unblockTask(EncoderTaskID);

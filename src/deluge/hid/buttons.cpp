@@ -18,6 +18,7 @@
 #include "hid/buttons.h"
 #include "definitions_cxx.hpp"
 #include "dj_mode.h"
+#include "dj_mode/beat_detector_diagnostic.h"
 #include "gui/ui/audio_recorder.h"
 #include "gui/ui/load/load_song_ui.h"
 #include "gui/ui/ui.h"
@@ -100,6 +101,9 @@ bool chordCandidateActive = false;
 bool chordLatched = false;
 bool chordBlockedUntilRelease = false;
 bool replayingChordEvents = false;
+bool beatRestartPlayShortcutPressed = false;
+bool djTempoEncoderButtonPending = false;
+bool djTempoEncoderButtonTurned = false;
 
 bool isDJModeChordButton(Button button) {
 	for (Button chordButton : kDJModeChordButtons) {
@@ -169,6 +173,10 @@ void consumeCompletedChord() {
 
 ActionResult buttonAction(deluge::hid::Button b, bool on, bool inCardRoutine) {
 	const auto xy = deluge::hid::button::toXY(b);
+	if (b == deluge::hid::button::TEMPO_ENC) {
+		deluge::dj_mode::beat_detector_diagnostic::recordTempoButtonEvent(
+		    on, isShiftButtonPressed(), isButtonPressed(deluge::hid::button::TAP_TEMPO));
+	}
 	const bool wasPressed = buttonStates[xy.x][xy.y];
 	const bool isChordButton = isDJModeChordButton(b);
 
@@ -265,6 +273,11 @@ ActionResult buttonAction(deluge::hid::Button b, bool on, bool inCardRoutine) {
 		if (isChordCompleteWithinWindow()) {
 			consumeCompletedChord();
 		}
+		else if (b == TEMPO_ENC && !on && deluge::dj_mode::isEnabled() && currentUIMode == UI_MODE_NONE
+		         && (getCurrentUI() == &sessionView || getCurrentUI() == &arrangerView)
+		         && allChordButtonsReleased()) {
+			flushPendingChordEvents();
+		}
 		return ActionResult::DEALT_WITH;
 	}
 
@@ -296,6 +309,41 @@ namespace {
 ActionResult dispatchButtonAction(deluge::hid::Button b, bool on, bool inCardRoutine) {
 	using namespace deluge::hid::button;
 	auto xy = deluge::hid::button::toXY(b);
+
+	if (b == PLAY && beatRestartPlayShortcutPressed) {
+		if (!on) {
+			beatRestartPlayShortcutPressed = false;
+		}
+		return ActionResult::DEALT_WITH;
+	}
+	if (b == TEMPO_ENC && djTempoEncoderButtonPending && !on) {
+		const bool shouldToggleAutomaticBpm = !djTempoEncoderButtonTurned;
+		djTempoEncoderButtonPending = false;
+		djTempoEncoderButtonTurned = false;
+		if (shouldToggleAutomaticBpm && deluge::dj_mode::isEnabled()) {
+			playbackHandler.toggleAutomaticBpmApplication();
+		}
+		return ActionResult::DEALT_WITH;
+	}
+	if (b == TEMPO_ENC && on && deluge::dj_mode::isEnabled() && currentUIMode == UI_MODE_NONE
+	    && (getCurrentUI() == &sessionView || getCurrentUI() == &arrangerView)
+	    && !isButtonPressed(TAP_TEMPO)) {
+		considerShiftReleaseForSticky = false;
+		considerCrossScreenReleaseForCrossScreenMode = false;
+		djTempoEncoderButtonPending = true;
+		djTempoEncoderButtonTurned = false;
+		return ActionResult::DEALT_WITH;
+	}
+	if (b == PLAY && on && deluge::dj_mode::isEnabled() && isButtonPressed(SHIFT)
+	    && !isButtonPressed(X_ENC) && currentUIMode == UI_MODE_NONE
+	    && (getCurrentUI() == &sessionView || getCurrentUI() == &arrangerView)) {
+		if (inCardRoutine) {
+			return ActionResult::REMIND_ME_OUTSIDE_CARD_ROUTINE;
+		}
+		beatRestartPlayShortcutPressed = true;
+		playbackHandler.armDJBeatQuantizedRestart();
+		return ActionResult::DEALT_WITH;
+	}
 
 // This is a debug feature that allows us to output SYSEX debug logging button presses
 // See contributing.md for more information
@@ -506,6 +554,12 @@ void commandToggleShift(bool on) {
 bool isButtonPressed(deluge::hid::Button b) {
 	auto xy = deluge::hid::button::toXY(b);
 	return buttonStates[xy.x][xy.y];
+}
+
+void noteDJTempoEncoderRotation() {
+	if (djTempoEncoderButtonPending) {
+		djTempoEncoderButtonTurned = true;
+	}
 }
 
 bool isAnyOfButtonsPressed(std::initializer_list<deluge::hid::Button> buttons) {

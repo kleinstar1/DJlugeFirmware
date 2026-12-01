@@ -3137,6 +3137,7 @@ void ArrangerView::graphicsRoutine() {
 
 	if (display->haveOLED()) {
 		sessionView.displayPotentialTempoChange(this);
+		sessionView.refreshDJTempoIndicators();
 	}
 
 	if (PadLEDs::flashCursor != FLASH_CURSOR_OFF) {

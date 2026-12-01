@@ -20,10 +20,12 @@
 #include "NE10.h"
 #include "definitions.h"
 #include "dj_mode.h"
+#include "beat_detector_diagnostic.h"
 #include "dsp/fft/fft_config_manager.h"
 #include "model/settings/runtime_feature_settings.h"
 #include "model/song/song.h"
 #include "playback/playback_handler.h"
+#include "processing/engines/audio_engine.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -38,10 +40,13 @@ constexpr uint32_t kFftSize = 1024;
 constexpr uint32_t kHopSize = 256;
 constexpr uint32_t kAnalysisRate = 22050;
 constexpr uint32_t kSpectrumSize = kFftSize / 2 + 1;
+constexpr uint32_t kFrequencyBandCount = 4;
 constexpr uint32_t kHistorySize = 640;
 constexpr uint32_t kInputQueueSize = 4096;
 constexpr uint32_t kInputQueueMask = kInputQueueSize - 1;
 constexpr uint32_t kMaximumLag = 160;
+constexpr uint32_t kMinimumHistoryPeriods = 4;
+constexpr uint32_t kMaximumInitialHistoryFrames = (4 * kAnalysisRate) / kHopSize;
 constexpr uint64_t kLagNumerator = 60ULL * kAnalysisRate;
 constexpr uint64_t kBpmTenthsNumerator = 10ULL * kLagNumerator;
 constexpr uint32_t kSilenceThreshold = 200;
@@ -79,6 +84,10 @@ std::atomic<uint8_t> retainedConfidenceThreshold{kDefaultRetainedConfidenceThres
 std::atomic<uint8_t> unlockConfirmations{kDefaultUnlockConfirmations};
 std::atomic<uint8_t> lockConfidenceThreshold{kDefaultLockConfidenceThreshold};
 std::atomic<uint8_t> lockStabilityScans{kDefaultLockStabilityScans};
+std::atomic<bool> automaticBpmApplicationEnabled{true};
+std::atomic<bool> automaticBpmApplicationStateChanged{false};
+std::atomic<uint32_t> beatEventSequence{0};
+std::atomic<uint32_t> lastBeatEventTime{0};
 
 Snapshot currentSnapshot{};
 uint16_t appliedBpmTenths = 0;
@@ -96,16 +105,21 @@ uint32_t scanLag = 0;
 uint32_t scanMeanOnset = 0;
 uint32_t lastLockedLagQ8 = 0;
 uint32_t lastLockCandidateLagQ8 = 0;
+uint32_t pendingLockedCandidateLagQ8 = 0;
 uint32_t phaseIncrementQ16 = 0;
 uint16_t phaseQ16 = 0;
 uint8_t consecutiveLockCandidates = 0;
 uint8_t consecutiveWeakCandidates = 0;
+uint8_t consecutivePendingLockedCandidates = 0;
+uint32_t freshApplicationCandidateLagQ8 = 0;
+uint8_t consecutiveFreshApplicationCandidates = 0;
 bool initialized = false;
 bool enabledLastTaskCall = false;
 bool hasPreviousSpectrum = false;
 bool scanActive = false;
 bool scanDirty = false;
 bool phaseInitialized = false;
+bool requireFreshApplicationConfirmation = false;
 bool hasPreviousRawSample = false;
 int32_t previousRawMono = 0;
 
@@ -122,10 +136,15 @@ void clearAnalysisState(Status status) {
 	scanMeanOnset = 0;
 	lastLockedLagQ8 = 0;
 	lastLockCandidateLagQ8 = 0;
+	pendingLockedCandidateLagQ8 = 0;
 	phaseIncrementQ16 = 0;
 	phaseQ16 = 0;
 	consecutiveLockCandidates = 0;
 	consecutiveWeakCandidates = 0;
+	consecutivePendingLockedCandidates = 0;
+	freshApplicationCandidateLagQ8 = 0;
+	consecutiveFreshApplicationCandidates = 0;
+	requireFreshApplicationConfirmation = false;
 	hasPreviousSpectrum = false;
 	scanActive = false;
 	scanDirty = false;
@@ -180,7 +199,9 @@ void beginCorrelationScan() {
 	scanMaximumLag = std::min<uint32_t>(
 	    kMaximumLag, (kLagNumerator + (minBpm * kHopSize) - 1) / (minBpm * kHopSize));
 
-	if (historyCount < scanMaximumLag * 2 || scanMaximumLag < scanMinimumLag) {
+	const uint32_t requiredHistory =
+	    std::min<uint32_t>(scanMaximumLag * kMinimumHistoryPeriods, kMaximumInitialHistoryFrames);
+	if (historyCount < requiredHistory || scanMaximumLag < scanMinimumLag) {
 		scanActive = false;
 		scanDirty = false;
 		return;
@@ -289,12 +310,14 @@ uint16_t estimatePhaseQ16(uint32_t lag) {
 }
 
 void finishCorrelationScan() {
+	deluge::dj_mode::beat_detector_diagnostic::recordDetectorScanTuning(getTuningParameters());
 	const bool wasLocked = currentSnapshot.status == Status::Locked;
 	uint32_t bestRawScore = 0;
 	uint32_t bestAdjustedScore = 0;
 	uint32_t selectedLag = scanMinimumLag;
 	const uint32_t currentBpmTenths = currentSnapshot.bpmTenths;
-	const uint32_t currentLag = currentBpmTenths
+	const bool useTempoContinuity = currentSnapshot.status == Status::Locked && !requireFreshApplicationConfirmation;
+	const uint32_t currentLag = useTempoContinuity && currentBpmTenths
 	                                ? static_cast<uint32_t>((kBpmTenthsNumerator + currentBpmTenths / 2)
 	                                                        / currentBpmTenths)
 	                                : 0;
@@ -302,10 +325,10 @@ void finishCorrelationScan() {
 	for (uint32_t lag = scanMinimumLag; lag <= scanMaximumLag; ++lag) {
 		const uint32_t score = lagScores[lag];
 		const uint32_t bpmTenths = getCandidateTempoTenths(lag * 256);
-		const bool isNearDoubleTime = currentSnapshot.status == Status::Locked
+		const bool isNearDoubleTime = useTempoContinuity
 		                              && bpmTenths * 10 >= currentBpmTenths * 18
 		                              && bpmTenths * 10 <= currentBpmTenths * 22;
-		const bool isNearHalfTime = currentSnapshot.status == Status::Locked
+		const bool isNearHalfTime = useTempoContinuity
 		                            && bpmTenths * 20 >= currentBpmTenths * 9
 		                            && bpmTenths * 20 <= currentBpmTenths * 11;
 		uint32_t adjustedScore = score;
@@ -315,7 +338,7 @@ void finishCorrelationScan() {
 		else if (isNearHalfTime) {
 			adjustedScore = (adjustedScore * 80) / 100;
 		}
-		else if (currentSnapshot.status == Status::Locked
+		else if (useTempoContinuity
 		         && (bpmTenths * 100 < currentBpmTenths * 75 || bpmTenths * 100 > currentBpmTenths * 125)) {
 			adjustedScore = (adjustedScore * 93) / 100;
 		}
@@ -359,8 +382,53 @@ void finishCorrelationScan() {
 
 	uint32_t lagQ8 = refineLagQ8(selectedLag);
 	const uint32_t bpmTenths = getCandidateTempoTenths(lagQ8);
-	const uint8_t confidence = static_cast<uint8_t>(std::min<uint32_t>(100, selectedScore / 10));
+	uint32_t competingPeakScore = 0;
+	for (uint32_t lag = scanMinimumLag; lag <= scanMaximumLag; ++lag) {
+		const uint32_t distance = lag > selectedLag ? lag - selectedLag : selectedLag - lag;
+		if (distance <= 1) {
+			continue;
+		}
+		const uint32_t score = lagScores[lag];
+		const uint32_t leftScore = lag > scanMinimumLag ? lagScores[lag - 1] : 0;
+		const uint32_t rightScore = lag < scanMaximumLag ? lagScores[lag + 1] : 0;
+		if (score >= leftScore && score >= rightScore && (score > leftScore || score > rightScore)) {
+			competingPeakScore = std::max(competingPeakScore, score);
+		}
+	}
+	const uint32_t peakContrast =
+	    selectedScore ? ((selectedScore - std::min(selectedScore, competingPeakScore)) * 100) / selectedScore : 0;
+	const uint8_t confidence = static_cast<uint8_t>(
+	    std::min<uint32_t>(100, std::min<uint32_t>(selectedScore / 10, peakContrast)));
 	currentSnapshot.confidence = confidence;
+	bool freshApplicationConfirmationCompleted = false;
+
+	if (requireFreshApplicationConfirmation && automaticBpmApplicationEnabled.load(std::memory_order_relaxed)) {
+		const uint8_t minimumFreshConfidence =
+		    currentSnapshot.status == Status::Locked ? retainedConfidenceThreshold.load(std::memory_order_relaxed)
+		                                             : lockConfidenceThreshold.load(std::memory_order_relaxed);
+		if (confidence >= minimumFreshConfidence) {
+			const uint32_t lagDifference =
+			    lagQ8 > freshApplicationCandidateLagQ8 ? lagQ8 - freshApplicationCandidateLagQ8
+			                                          : freshApplicationCandidateLagQ8 - lagQ8;
+			if (consecutiveFreshApplicationCandidates == 0 || lagDifference > kCandidateLagToleranceQ8) {
+				consecutiveFreshApplicationCandidates = 1;
+			}
+			else {
+				consecutiveFreshApplicationCandidates = std::min<uint8_t>(
+				    static_cast<uint8_t>(consecutiveFreshApplicationCandidates + 1),
+				    lockStabilityScans.load(std::memory_order_relaxed));
+			}
+			freshApplicationCandidateLagQ8 = lagQ8;
+			if (consecutiveFreshApplicationCandidates >= lockStabilityScans.load(std::memory_order_relaxed)) {
+				requireFreshApplicationConfirmation = false;
+				freshApplicationConfirmationCompleted = true;
+			}
+		}
+		else {
+			consecutiveFreshApplicationCandidates = 0;
+			freshApplicationCandidateLagQ8 = 0;
+		}
+	}
 
 	if (currentSnapshot.status == Status::Locked) {
 		const uint8_t minimumRetainedConfidence = retainedConfidenceThreshold.load(std::memory_order_relaxed);
@@ -368,11 +436,17 @@ void finishCorrelationScan() {
 		if (confidence < minimumRetainedConfidence) {
 			consecutiveWeakCandidates =
 			    std::min<uint8_t>(consecutiveWeakCandidates + 1, requiredUnlockConfirmations);
+			consecutivePendingLockedCandidates = 0;
+			pendingLockedCandidateLagQ8 = 0;
 			if (consecutiveWeakCandidates >= requiredUnlockConfirmations) {
 				currentSnapshot.status = Status::Searching;
 				currentSnapshot.bpmTenths = 0;
 				consecutiveLockCandidates = 0;
+				consecutivePendingLockedCandidates = 0;
+				pendingLockedCandidateLagQ8 = 0;
 				phaseInitialized = false;
+				consecutiveFreshApplicationCandidates = 0;
+				freshApplicationCandidateLagQ8 = 0;
 			}
 		}
 		else {
@@ -388,9 +462,44 @@ void finishCorrelationScan() {
 			if (!isNearOctave || !previousCandidateInRange
 			    || selectedScore * 100 >= lagScores[previousLag] * 135) {
 				acceptCandidate = true;
+			}
+
+			const uint32_t bpmDifference =
+			    bpmTenths > previousBpm ? bpmTenths - previousBpm : previousBpm - bpmTenths;
+			const bool isSignificantChange = bpmDifference * 100 > previousBpm * 2;
+			bool significantChangeConfirmed = false;
+			if (acceptCandidate && isSignificantChange) {
+				const uint32_t pendingLagDifference =
+				    lagQ8 > pendingLockedCandidateLagQ8 ? lagQ8 - pendingLockedCandidateLagQ8
+				                                       : pendingLockedCandidateLagQ8 - lagQ8;
+				const uint8_t requiredStableScans = lockStabilityScans.load(std::memory_order_relaxed);
+				if (consecutivePendingLockedCandidates == 0
+				    || pendingLagDifference > kCandidateLagToleranceQ8) {
+					consecutivePendingLockedCandidates = 1;
+				}
+				else {
+					consecutivePendingLockedCandidates = std::min<uint8_t>(
+					    static_cast<uint8_t>(consecutivePendingLockedCandidates + 1), requiredStableScans);
+				}
+				pendingLockedCandidateLagQ8 = lagQ8;
+				significantChangeConfirmed = consecutivePendingLockedCandidates >= requiredStableScans;
+				acceptCandidate = significantChangeConfirmed;
+			}
+			else {
+				consecutivePendingLockedCandidates = 0;
+				pendingLockedCandidateLagQ8 = 0;
+			}
+			if (acceptCandidate) {
 				currentSnapshot.bpmTenths =
 				    static_cast<uint16_t>((previousBpm * 3 + bpmTenths + 2) / 4);
 				lastLockedLagQ8 = lagQ8;
+				consecutivePendingLockedCandidates = 0;
+				pendingLockedCandidateLagQ8 = 0;
+				if ((freshApplicationConfirmationCompleted
+				     || (significantChangeConfirmed && !requireFreshApplicationConfirmation))
+				    && automaticBpmApplicationEnabled.load(std::memory_order_relaxed)) {
+					pendingTempoTransfer = true;
+				}
 			}
 
 			const uint32_t phaseLag = std::max<uint32_t>(1, (acceptCandidate ? lagQ8 : previousLagQ8) / 256);
@@ -425,7 +534,9 @@ void finishCorrelationScan() {
 		if (consecutiveLockCandidates >= requiredStabilityScans) {
 			currentSnapshot.status = Status::Locked;
 			currentSnapshot.bpmTenths = static_cast<uint16_t>(bpmTenths);
-			pendingTempoTransfer = !wasLocked;
+			pendingTempoTransfer =
+			    !wasLocked && automaticBpmApplicationEnabled.load(std::memory_order_relaxed)
+			    && !requireFreshApplicationConfirmation;
 			lastLockedLagQ8 = lagQ8;
 			phaseQ16 = estimatePhaseQ16(selectedLag);
 			phaseInitialized = true;
@@ -440,6 +551,9 @@ void finishCorrelationScan() {
 	}
 
 	scanActive = false;
+	if (!automaticBpmApplicationEnabled.load(std::memory_order_relaxed)) {
+		pendingTempoTransfer = false;
+	}
 	if (currentSnapshot.status != Status::Locked) {
 		pendingTempoTransfer = false;
 	}
@@ -449,7 +563,7 @@ void finishCorrelationScan() {
 }
 
 void transferLockedTempoIfPending() {
-	if (!pendingTempoTransfer) {
+	if (!pendingTempoTransfer || !automaticBpmApplicationEnabled.load(std::memory_order_relaxed)) {
 		return;
 	}
 	if (currentSnapshot.status != Status::Locked) {
@@ -463,6 +577,7 @@ void transferLockedTempoIfPending() {
 		return;
 	}
 
+	playbackHandler.cancelDJTempoNudgeForTempoChange();
 	currentSong->setBPM(static_cast<float>(currentSnapshot.bpmTenths) / 10.0f, false);
 	appliedBpmTenths = currentSnapshot.bpmTenths;
 	hasAppliedBpm = true;
@@ -493,6 +608,8 @@ void processFrame() {
 
 	ne10_fft_r2c_1d_int32_neon(fftOutput.data(), fftInput.data(), fftConfig, false);
 
+	std::array<uint64_t, kFrequencyBandCount> bandFlux{};
+	std::array<uint64_t, kFrequencyBandCount> bandMagnitudes{};
 	uint64_t flux = 0;
 	uint64_t totalMagnitude = 0;
 	for (uint32_t bin = 1; bin < kSpectrumSize - 1; ++bin) {
@@ -501,13 +618,30 @@ void processFrame() {
 		const uint32_t magnitude = static_cast<uint32_t>(
 		    std::min<uint64_t>(static_cast<uint64_t>(std::abs(real) + std::abs(imaginary)),
 		                       std::numeric_limits<uint32_t>::max()));
+		const uint32_t band = bin < 12 ? 0 : bin < 47 ? 1 : bin < 140 ? 2 : 3;
+		bandMagnitudes[band] += magnitude;
 		totalMagnitude += magnitude;
 		if (hasPreviousSpectrum && magnitude > previousMagnitudes[bin]) {
-			flux += magnitude - previousMagnitudes[bin];
+			const uint32_t increase = magnitude - previousMagnitudes[bin];
+			flux += increase;
+			bandFlux[band] += increase;
 		}
 		previousMagnitudes[bin] = magnitude;
 	}
 	hasPreviousSpectrum = true;
+
+	uint64_t activeBandFlux = 0;
+	uint32_t activeBandCount = 0;
+	for (uint32_t band = 0; band < kFrequencyBandCount; ++band) {
+		if (!bandMagnitudes[band] || bandMagnitudes[band] * 64 < totalMagnitude) {
+			continue;
+		}
+		activeBandFlux += (bandFlux[band] * 255) / bandMagnitudes[band];
+		++activeBandCount;
+	}
+	const uint64_t broadbandOnset = totalMagnitude ? (flux * 255) / totalMagnitude : 0;
+	const uint64_t bandBalancedOnset =
+	    activeBandCount ? activeBandFlux / activeBandCount : broadbandOnset;
 
 	const bool hasInput = sampleEnergy >= static_cast<uint64_t>(kFftSize) * kSilenceThreshold * kSilenceThreshold;
 	if (!hasInput) {
@@ -522,15 +656,22 @@ void processFrame() {
 	if (currentSnapshot.status != Status::Locked) {
 		currentSnapshot.status = Status::Searching;
 	}
-	const uint8_t onset = totalMagnitude
-	                          ? static_cast<uint8_t>(std::min<uint64_t>(255, (flux * 255) / totalMagnitude))
-	                          : 0;
+	const uint8_t onset =
+	    static_cast<uint8_t>(std::min<uint64_t>(255, (broadbandOnset + bandBalancedOnset) / 2));
 	onsetHistory[historyWriteIndex] = onset;
 	historyWriteIndex = (historyWriteIndex + 1) % kHistorySize;
 	historyCount = std::min<uint32_t>(historyCount + 1, kHistorySize);
 
 	if (currentSnapshot.status == Status::Locked) {
-		phaseQ16 = static_cast<uint16_t>(phaseQ16 + phaseIncrementQ16);
+		const uint32_t advancedPhase = static_cast<uint32_t>(phaseQ16) + phaseIncrementQ16;
+		if (advancedPhase >= 65536) {
+			const uint32_t queuedInputSamples =
+			    inputWriteIndex.load(std::memory_order_acquire) - inputReadIndex.load(std::memory_order_relaxed);
+			const uint32_t beatTime = AudioEngine::audioSampleTimer - queuedInputSamples * 2;
+			lastBeatEventTime.store(beatTime, std::memory_order_relaxed);
+			beatEventSequence.fetch_add(1, std::memory_order_release);
+		}
+		phaseQ16 = static_cast<uint16_t>(advancedPhase);
 		currentSnapshot.phasePercent = static_cast<uint8_t>((phaseQ16 * 100U) >> 16);
 	}
 
@@ -579,6 +720,13 @@ void resetTuningParameters() {
 	lockStabilityScans.store(kDefaultLockStabilityScans, std::memory_order_relaxed);
 }
 
+void setAutomaticBpmApplicationEnabled(bool enabled) {
+	const bool previous = automaticBpmApplicationEnabled.exchange(enabled, std::memory_order_relaxed);
+	if (previous != enabled) {
+		automaticBpmApplicationStateChanged.store(true, std::memory_order_release);
+	}
+}
+
 bool init() {
 	if (initialized) {
 		return fftConfig != nullptr;
@@ -615,6 +763,30 @@ void tapRawLineInSample(int32_t left, int32_t right) {
 void processTask() {
 	if (!initialized || !fftConfig) {
 		return;
+	}
+	if (automaticBpmApplicationStateChanged.exchange(false, std::memory_order_acquire)) {
+		pendingTempoTransfer = false;
+		consecutiveFreshApplicationCandidates = 0;
+		freshApplicationCandidateLagQ8 = 0;
+		requireFreshApplicationConfirmation = automaticBpmApplicationEnabled.load(std::memory_order_relaxed);
+		if (requireFreshApplicationConfirmation) {
+			inputReadIndex.store(inputWriteIndex.load(std::memory_order_acquire), std::memory_order_release);
+			inputOverrun.store(false, std::memory_order_relaxed);
+			hasPreviousSpectrum = false;
+			previousMagnitudes.fill(0);
+			historyCount = 0;
+			historyWriteIndex = 0;
+			scanHistoryCount = 0;
+			scanActive = false;
+			scanDirty = false;
+			onsetHistory.fill(0);
+			analysisHistory.fill(0);
+			lagScores.fill(0);
+			consecutiveLockCandidates = 0;
+			lastLockCandidateLagQ8 = 0;
+			consecutivePendingLockedCandidates = 0;
+			pendingLockedCandidateLagQ8 = 0;
+		}
 	}
 	if (!deluge::dj_mode::isEnabled()) {
 		if (enabledLastTaskCall) {
@@ -667,7 +839,16 @@ Snapshot getSnapshot() {
 	result.beatRange = runtimeFeatureSettings.get(RuntimeFeatureSettingType::DjLugeBeatRange);
 	result.appliedBpmTenths = appliedBpmTenths;
 	result.hasAppliedBpm = hasAppliedBpm;
+	result.automaticBpmApplicationEnabled = automaticBpmApplicationEnabled.load(std::memory_order_relaxed);
 	return result;
+}
+
+uint32_t getBeatEventSequence() {
+	return beatEventSequence.load(std::memory_order_acquire);
+}
+
+uint32_t getLastBeatEventTime() {
+	return lastBeatEventTime.load(std::memory_order_relaxed);
 }
 
 } // namespace deluge::dj_mode::beat_detector
